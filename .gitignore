@@ -60,3 +60,6 @@ mailbox/
 AGENTS.md
 CLAUDE.md
 .codex/
+
+# Graphify output (local code maps; never commit)
+graphify-out/
