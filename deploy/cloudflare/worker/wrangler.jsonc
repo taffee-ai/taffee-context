@@ -6,6 +6,14 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "workers_dev": true,
+  // On taffeeai.com, so the website's login cookie reaches /api/ask. Only these paths; the rest of the site is the
+  // website's own (taffee-brand). The page's shared assets (/assets/site.css etc.) come from the website.
+  "routes": [
+    { "pattern": "taffeeai.com/context-graph*", "zone_name": "taffeeai.com" },
+    { "pattern": "taffeeai.com/assets/context-graph.*", "zone_name": "taffeeai.com" },
+    { "pattern": "taffeeai.com/data/context/*", "zone_name": "taffeeai.com" },
+    { "pattern": "taffeeai.com/api/ask", "zone_name": "taffeeai.com" }
+  ],
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
@@ -20,6 +28,6 @@
   ],
   "durable_objects": { "bindings": [{ "name": "CONTEXT", "class_name": "ContextBox" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ContextBox"] }],
-  "ratelimits": [{ "name": "ASK_LIMIT", "namespace_id": "1101", "simple": { "limit": 6, "period": 60 } }],
+  "ratelimits": [{ "name": "ASK_LIMIT", "namespace_id": "1101", "simple": { "limit": 1, "period": 60 } }],
   "vars": { "DAILY_AWAKE_MINUTES": "240" }
 }

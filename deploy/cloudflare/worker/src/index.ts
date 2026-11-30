@@ -2,8 +2,12 @@
 // this code and never wake the container. Only typed questions (/api/ask) and agents' MCP calls (/mcp) reach the
 // container, through one Durable Object that starts it on demand and lets it sleep after a quiet spell.
 //
+// Typed questions need a taffeeai.com login: the Worker reads the website's own session cookie (sealed with the
+// website's SESSION_SECRET), so it only works where the page is served from taffeeai.com. One question a minute per
+// account. Saved answers on the page are static and open to everyone.
+//
 // Cost guards: one container instance only (a single named Durable Object), the smallest size that fits, sleep after
-// SLEEP_AFTER_MS, a per-visitor question limit, MCP calls refused here unless their token is valid, and a daily cap on
+// SLEEP_AFTER_MS, logged-in questions only, MCP calls refused here unless their token is valid, and a daily cap on
 // how long the container may be awake (DAILY_AWAKE_MINUTES); past it, questions are refused until the next UTC day.
 import { DurableObject } from "cloudflare:workers";
 
@@ -12,6 +16,7 @@ interface Env {
   ASSETS: Fetcher;
   ASK_LIMIT: { limit(options: { key: string }): Promise<{ success: boolean }> };
   MCP_TOKENS?: string; // secret: "name:token,name:token", the same form the MCP server reads
+  SESSION_SECRET?: string; // secret: the website's SESSION_SECRET, to read its login cookie
   DAILY_AWAKE_MINUTES?: string;
 }
 
@@ -85,6 +90,37 @@ export class ContextBox extends DurableObject<Env> {
   }
 }
 
+// The website's login, read the way taffee-brand's website/lib/auth.js seals it: AES-GCM with an HKDF key
+// (salt "taffee-site-cookies", info = purpose), value "<iv>.<ciphertext>" in base64url, payload {d, exp}.
+const SESSION_COOKIE = "__Host-taffee_session";
+const enc = new TextEncoder();
+const fromB64url = (s: string) => {
+  const t = s.replace(/-/g, "+").replace(/_/g, "/");
+  return Uint8Array.from(atob(t + "===".slice((t.length + 3) % 4)), (c) => c.charCodeAt(0));
+};
+
+async function loggedInAccount(request: Request, env: Env): Promise<string | null> {
+  const secret = env.SESSION_SECRET ?? "";
+  if (secret.length < 32) return null;
+  const header = request.headers.get("cookie") ?? "";
+  const value = header.split(/;\s*/).find((p) => p.startsWith(`${SESSION_COOKIE}=`))?.slice(SESSION_COOKIE.length + 1);
+  if (!value || !value.includes(".")) return null;
+  try {
+    const [iv, ct] = value.split(".");
+    const base = await crypto.subtle.importKey("raw", enc.encode(secret), "HKDF", false, ["deriveKey"]);
+    const key = await crypto.subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt: enc.encode("taffee-site-cookies"), info: enc.encode("session") },
+      base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    const pt = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: fromB64url(iv), additionalData: enc.encode("session") }, key, fromB64url(ct));
+    const { d, exp } = JSON.parse(new TextDecoder().decode(pt));
+    if (typeof exp !== "number" || exp < Date.now() / 1000 || d?.aid == null) return null;
+    return String(d.aid);
+  } catch {
+    return null;
+  }
+}
+
 function bearerOk(request: Request, env: Env): boolean {
   const got = request.headers.get("authorization") ?? "";
   const supplied = got.toLowerCase().startsWith("bearer ") ? got.slice(7).trim() : "";
@@ -108,9 +144,12 @@ export default {
 
     if (url.pathname === "/api/ask") {
       if (request.method !== "POST") return json(405, { error: "POST a question" });
-      const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
-      if (!(await env.ASK_LIMIT.limit({ key: ip })).success) {
-        return json(429, { error: "Too many questions this minute; try again shortly." });
+      const origin = request.headers.get("origin");
+      if (origin && origin !== url.origin) return json(403, { error: "ask from the page" });
+      const account = await loggedInAccount(request, env);
+      if (!account) return json(401, { error: "Log in to ask your own question.", login: true });
+      if (!(await env.ASK_LIMIT.limit({ key: `account:${account}` })).success) {
+        return json(429, { error: "One question a minute: try again shortly." });
       }
       const text = await request.text();
       if (text.length > MAX_BODY) return json(413, { error: "request too large" });

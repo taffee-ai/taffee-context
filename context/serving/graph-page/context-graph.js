@@ -993,8 +993,24 @@
   /* The live service sleeps when nobody is asking and takes about a minute to wake: say so if an answer is slow. */
   function wakingNote(status) {
     return setTimeout(() => {
-      if (!status.classList.contains('is-error')) status.textContent = 'Waking up Context: the first question after a quiet spell takes about a minute…';
+      if (!status.classList.contains('is-error')) status.textContent = 'Waking up Context: the first question after a quiet spell takes a minute or two…';
     }, 4000);
+  }
+
+  /* A refused question. The live service asks for a taffeeai.com login (the website's own sign-in): link to it, and come
+     back to this repo afterwards. */
+  function askRefused(status, r, body, fallback) {
+    if (r.status === 401 && body.login) {
+      const back = `/context-graph#${encodeURIComponent(S.repo || '')}`;
+      const site = location.hostname === 'taffeeai.com' ? '' : 'https://taffeeai.com';
+      status.className = 'cg-ask-status is-error';
+      fill(status, 'Typed questions need a free Taffee login. ',
+        el('a', { href: `${site}/auth/login?returnTo=${encodeURIComponent(back)}` }, 'Log in'),
+        ' — the saved questions above work without one.');
+      return true;
+    }
+    if (!r.ok) throw new Error(body.error || (r.status === 404 ? fallback : `HTTP ${r.status}`));
+    return false;
   }
 
   /* ---------- this repo | all repos ---------- */
@@ -1015,7 +1031,7 @@
     try {
       const r = await fetch('api/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scope: 'all', question }) });
       const body = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(body.error || (r.status === 404 ? 'Searching needs the live service, which this page has not got.' : `HTTP ${r.status}`));
+      if (askRefused(status, r, body, 'Searching needs the live service, which this page has not got.')) return;
       const shown = new Map(S.index.map((m) => [m.repo, m])), groups = new Map();
       let older = 0;
       for (const m of body.search.matches) {
@@ -1075,7 +1091,7 @@
     try {
       const r = await fetch('api/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repo: S.repo, question }) });
       const body = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(body.error || (r.status === 404 ? 'Typed questions need the live service, which this page has not got.' : `HTTP ${r.status}`));
+      if (askRefused(status, r, body, 'Typed questions need the live service, which this page has not got.')) return;
       if (body.result.commit !== S.meta.commit) throw new Error('The service answered for a different commit than this graph.');
       status.textContent = `Answered by call_sequence in ${(body.ms / 1000).toFixed(1)} s.`;
       const item = Mine.add({ repo: S.repo, commit: body.result.commit, q: question, result: body.result });
