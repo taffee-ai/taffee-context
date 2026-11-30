@@ -990,6 +990,13 @@
     else if (S.repo) askOwn(question, { push: true, fresh: true });
   });
 
+  /* The live service sleeps when nobody is asking and takes about a minute to wake: say so if an answer is slow. */
+  function wakingNote(status) {
+    return setTimeout(() => {
+      if (!status.classList.contains('is-error')) status.textContent = 'Waking up Context: the first question after a quiet spell takes about a minute…';
+    }, 4000);
+  }
+
   /* ---------- this repo | all repos ---------- */
   S.scope = 'repo';
   function setScope(scope) {
@@ -1004,7 +1011,7 @@
   const PER_REPO = 3;
   async function askAll(question) {
     const btn = $('#cg-ask button'), status = $('#cg-ask-status');
-    btn.disabled = true; status.className = 'cg-ask-status'; status.textContent = 'Searching every repo…';
+    btn.disabled = true; status.className = 'cg-ask-status'; status.textContent = 'Searching every repo…'; const waking = wakingNote(status);
     try {
       const r = await fetch('api/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ scope: 'all', question }) });
       const body = await r.json().catch(() => ({}));
@@ -1024,7 +1031,7 @@
       clearFocus();
     } catch (e) {
       status.className = 'cg-ask-status is-error'; status.textContent = e.message;
-    } finally { btn.disabled = false; }
+    } finally { clearTimeout(waking); btn.disabled = false; }
   }
   // A symbol from the results: open its repo if needed, then select it on the graph.
   async function openCross(repo, id) {
@@ -1064,7 +1071,7 @@
     if (push) history.pushState(null, '', `${location.pathname}?ask=${encodeURIComponent(question)}#${encodeURIComponent(S.repo)}`);
     const kept = !fresh && Mine.find(S.repo, question);
     if (kept && kept.commit === S.meta.commit) { status.className = 'cg-ask-status'; status.textContent = 'Opened your kept answer.'; return openMine(kept); }
-    btn.disabled = true; status.className = 'cg-ask-status'; status.textContent = 'Asking Context…';
+    btn.disabled = true; status.className = 'cg-ask-status'; status.textContent = 'Asking Context…'; const waking = wakingNote(status);
     try {
       const r = await fetch('api/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repo: S.repo, question }) });
       const body = await r.json().catch(() => ({}));
@@ -1076,7 +1083,7 @@
       S.seqItem = item.id; renderMine(item.id);
     } catch (e) {
       status.className = 'cg-ask-status is-error'; status.textContent = e.message;
-    } finally { btn.disabled = false; }
+    } finally { clearTimeout(waking); btn.disabled = false; }
   }
 
   /* ---------- your questions: kept in this browser only, and only with the visitor's consent ----------

@@ -1,0 +1,11 @@
+{
+  "name": "taffee-context-showcase-worker",
+  "private": true,
+  "description": "Cloudflare Worker in front of the Context showcase container",
+  "scripts": {
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.169.1"
+  }
+}
