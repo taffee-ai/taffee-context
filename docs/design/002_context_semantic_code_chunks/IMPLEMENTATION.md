@@ -7,7 +7,7 @@ This is a map of the code that exists, not a plan. Design rationale is in DESIGN
 | File | Lines | Exports and what they do |
 |---|---|---|
 | `context/ingestion/chunks/chunker.ts` | 136 | `SEMANTIC_CONFIG` (pinned model, 768 dims, 150 lines, 8000 chars, 8192 tokens, `.js .jsx .py .ts .tsx`), `SEMANTIC_LIMITS`, `chunkId`, `isChunkable`, `chunkSource`, `computeLinks`, `semanticConfigHash`, `semanticContentHash`, `configFromEnv`, `decideSemanticStart` |
-| `context/ingestion/chunks/collect.ts` | 45 | `collectSource`: clone `--no-local`, checkout detached SHA, verify HEAD, refuse submodules and symlinks, walk files (skips `.git`, `node_modules`), enforce file count and size bounds |
+| `context/ingestion/chunks/collect.ts` | 45 | `collectSource`: clone `--no-local`, checkout detached SHA, verify HEAD, refuse symlinks (submodule folders are empty), walk files (skips `.git`, `node_modules`), enforce file count and size bounds |
 | `context/ingestion/embeddings/embed_chunks.py` | 80 | Loads the pinned model with `trust_remote_code` and revisions; per chunk: count tokens, encode with `max_length`, write and flush one JSON line `{id, embedding, tokens, tokenTruncated}`; writes a meta file (load and embed seconds, torch and transformers versions, peak RSS) |
 | `context/ingestion/embeddings/run-embedder.ts` | 153 | `validateEmbedding`, `EmbeddingReader` (incremental JSON-lines reader), `readEmbeddingRows`, `pythonEmbedder` (spawn, 15 s drain timer, timeout, per-segment processes) |
 | `context/ingestion/embeddings/prefetch_model.py` | 33 | Image-build step: downloads the pinned revisions into `HF_HOME`, points the cache's `main` ref at the pinned commit |

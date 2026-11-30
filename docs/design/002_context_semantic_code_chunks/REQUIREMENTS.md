@@ -9,5 +9,5 @@ Scope: code only, on top of an existing ready structural snapshot. No hosted mod
 5. Keep structural readiness and immutability unchanged. A separate `semanticStatus` (`building` or `ready`) gates search; an interrupted run never looks complete and can be resumed.
 6. Refuse a different model, revision or chunking parameters for a snapshot that already has a semantic layer.
 7. Search is scoped to one repository and one snapshot, reports how many rows were filtered out, and never returns another repository's or commit's chunks.
-8. Bounds: at most 5000 files, 1 MiB per file, 20000 chunks, 256 MiB of embedding output, a run timeout. Symlinks and submodules are refused.
+8. Bounds: at most 5000 files, 1 MiB per file, 20000 chunks, 256 MiB of embedding output, a run timeout. Symlinks are refused; submodule code is never collected.
 9. Out of scope: MCP/HTTP server, permissions, token budgeting, semantic search in the model-callable `graph_query` tool, non-code sources, hardening `verify`.

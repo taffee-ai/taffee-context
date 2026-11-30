@@ -49,7 +49,7 @@ Three layers: unit tests (no database, no model), live tests (real Neo4j, determ
 
 ## D. Not covered by any test (do not assume these work)
 
-- Submodule refusal and symlink refusal in `collectSource` (the symlink check is shared code covered by the 001 live test, but not exercised through `chunk-embed`).
+- Symlink refusal in `collectSource` (the symlink check is shared code covered by the 001 live test, but not exercised through `chunk-embed`).
 - The 5000-file, 1 MiB-per-file, 256 MiB-output and 120 s collect bounds.
 - Search quality against labeled data (only the fixture queries were judged by reading results).
 - Behaviour on a different CPU type or a different `transformers` version (pinned at 4.57.1 on purpose).

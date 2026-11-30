@@ -32,6 +32,7 @@ taffee-context uses [Graphify](https://github.com/Graphify-Labs/graphify) in cod
 | CLI | `context/cli.ts`, run as `npm run context -- ...` | Operator commands: `ingest`, `chunk-embed`, `verify`, `query`, `search`. Runs one command and exits. |
 | MCP server | `context/serving/mcp/` | Read-only server over the graph and chunks. 12 tools, token authentication and rate limits. See its [README](context/serving/mcp/README.md). |
 | Storage | `context/storage/`, `context/retrieval/` | Neo4j client, schema and queries. |
+| Graph export | `python/taffee_context/export.py` | Writes a ready snapshot as static `graph.json` and `meta.json` for a website, checked for build-machine data. See the [operator guide](docs/guides/operator-guide.md#static-graph-export-for-a-website). |
 
 Neo4j itself is not in this repository. It is started from `taffee-core/infra/`, the umbrella repository, because every pillar shares it.
 

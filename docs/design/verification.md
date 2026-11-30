@@ -57,7 +57,7 @@ Functions `callee`, `caller` (calls `callee`), `top` (calls `caller`).
 ## Known gaps
 
 - Calls made from inside nested functions are not recorded as caller edges (found in the public eval on FastAPI).
-- Submodule refusal and the 32 MiB output bound have no test.
+- The 32 MiB output bound has no test.
 - No comparison against external baseline counts.
 - Peak memory of ingest was not recorded; it is collected from the next run on (`eval/DESIGN.md` section 6.5).
 - `verify` limitation above is unfixed; fixing it means recomputing the graph hash from Neo4j.

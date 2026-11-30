@@ -5,7 +5,7 @@ Status: implemented and run on the execution host on 2026-10-06; results are in 
 ## Flow
 
 `chunk-embed <repoId> <repoPath> <sha>`:
-1. Temporary checkout of the exact SHA (same symlink and submodule refusal as extraction); walk chunkable files within bounds.
+1. Temporary checkout of the exact SHA (same symlink refusal as extraction; submodule folders are empty, so their code is never collected); walk chunkable files within bounds.
 2. Cut windows (`ingestion/chunks/chunker.ts`), read the snapshot's entities from Neo4j, compute links, compute the semantic config hash and content hash (config, chunk layout, links; vectors excluded).
 3. `begin` (one write transaction, takes the repository write lock): require a ready structural snapshot; start, resume or report `unchanged`; refuse config or content conflicts; take a 35-minute lease.
 4. Embed only chunks that have no vector yet by running `embed_chunks.py` in child processes of 100 chunks each (structured arguments, no shell, offline). Each appends one JSON line per chunk with its token count and a token-truncation flag. TypeScript reads the file while it grows, validates every row (dimension 768, finite numbers, known ids, no duplicates), and saves rows to Neo4j every 15 seconds, renewing the lease. If a child fails, times out or is killed, rows already saved are kept, the lease is released and the run errors.
@@ -53,7 +53,7 @@ The embedder needs about 1.0 GB resident for typical chunks and spikes with toke
 | Component | File | Responsibility |
 |---|---|---|
 | Chunker and config | `ingestion/chunks/chunker.ts` | `SEMANTIC_CONFIG`, `chunkSource` (windows), `computeLinks`, `semanticConfigHash`, `semanticContentHash`, `decideSemanticStart`, `configFromEnv` |
-| Source collector | `ingestion/chunks/collect.ts` | Temp clone and checkout of the exact SHA; refuses submodules and symlinks; walks chunkable files within bounds |
+| Source collector | `ingestion/chunks/collect.ts` | Temp clone and checkout of the exact SHA; refuses symlinks; walks chunkable files within bounds |
 | Embedder runner | `ingestion/embeddings/run-embedder.ts` | Spawns the Python embedder in segments, reads its growing output file, validates every row, hands batches to the loader |
 | Embedder | `ingestion/embeddings/embed_chunks.py` | Loads the pinned model offline, writes one JSON line per chunk (vector, token count, token-truncation flag) |
 | Semantic loader | `ingestion/load/neo4j-semantic-loader.ts` | `begin` (lease), `writeBatch` (incremental save), `finalize` (links and `ready`), `release` |
@@ -226,7 +226,7 @@ Bounds: 5000 files, 1 MiB per file, 20,000 chunks, 256 MiB of embedding output, 
 | Stored chunk count differs from the plan at finalize | Finalize fails; no links, not `ready` |
 | Config differs on a complete layer | "Immutable semantic config conflict" |
 | Layout or links differ for the same config | "Immutable semantic content conflict" |
-| Over the file, size or chunk bounds, symlink, submodule | Refused before embedding |
+| Over the file, size or chunk bounds, symlink | Refused before embedding |
 | Model files not in the image | Embedder fails offline; nothing is downloaded at run time |
 
 ## Security notes

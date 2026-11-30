@@ -39,7 +39,7 @@ Status: implemented and verified on the designated test host between 2026-10-06 
 - Each snapshot records its own token cap; search across repositories embedded with different caps mixes them.
 - Search quality rests on a handful of queries judged by reading results; there is no labeled evaluation.
 - Chunk text is not stored and the CLI does not read code from Git for results.
-- Submodule refusal and the collection bounds have no test.
+- The collection bounds have no test.
 - `verify` does not cover the semantic layer.
 - MCP `semantic_search` across all repositories uses the shared index without the exact-scan fallback.
 - Neo4j was once stopped uncleanly (exit code 137) during a container swap; it recovered, but unclean stops were not otherwise examined.

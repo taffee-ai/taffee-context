@@ -37,7 +37,7 @@ Status: implemented and verified on the designated test host on 2026-10-06 (resu
 | Component | File | Responsibility |
 |---|---|---|
 | Types and identity | `context/types.ts` | `RepositorySnapshot`, `GraphNode`, `GraphEdge`; `requiredText` (no control characters, length bound); `commitSHA` (full lowercase 40 or 64 hex); `snapshotId` = `JSON.stringify([repoId, sha])` |
-| Extractor | `ingestion/extract/code/graphify-extractor.ts` | Clones the repo into a temp dir, checks out the exact SHA, refuses submodules and symlinks, runs Graphify, reads its `graph.json` |
+| Extractor | `ingestion/extract/code/graphify-extractor.ts` | Clones the repo into a temp dir, checks out the exact SHA, records submodules (never reads their code), refuses symlinks, runs Graphify, reads its `graph.json` |
 | Validator and normalizer | `ingestion/load/validate-snapshot.ts` | Bounds, shape checks, dangling-edge and duplicate-id rejection, deterministic ordering, `graphHash` |
 | Loader | `ingestion/load/neo4j-loader.ts` | One write transaction: repo lock, create-or-compare, batched entity and edge insert, `ready = true` |
 | Schema | `storage/neo4j/schema.ts` | Additive, idempotent constraints and indexes (V1 structural, V2 chunk vector index) |
@@ -88,7 +88,7 @@ sequenceDiagram
     Ex->>Ex: check graphifyy version == 0.9.51
     Ex->>Git: clone --no-local --no-checkout, checkout --detach sha
     Ex->>Git: rev-parse HEAD must equal sha
-    Ex->>Git: ls-tree: refuse submodules (mode 160000)
+    Ex->>Git: ls-tree: record submodules (mode 160000) and their .gitmodules URLs
     Ex->>Ex: refuse symlinks
     Ex->>G: graphify extract --code-only --no-viz
     G-->>Ex: graph.json (reject if over 32 MiB)
@@ -227,7 +227,7 @@ sequenceDiagram
 |---|---|
 | Graphify not at 0.9.51 | Extraction stops with the found version |
 | Checkout does not match the requested SHA | Extraction stops |
-| Submodule in the tree | Refused ("require separate ingestion") |
+| Submodule in the tree | Recorded on the snapshot (`submodulesJson`, `submoduleCount`); its folder is empty in the checkout, so none of its code is graphed |
 | Symlink in the tree | Refused (covered by a live test) |
 | Graphify output over 32 MiB, or graph over the node/edge bounds | Refused |
 | Malformed graph (dangling edge, duplicate id, escaping path) | Refused before any write |
@@ -239,7 +239,7 @@ sequenceDiagram
 ## Known limitations
 
 - `verify` compares the stored content hash, artifact hash and counts. It does not recompute the hash from stored node and edge properties, so editing one node's property without changing counts is not detected (shown in the tamper test).
-- Submodule refusal and the 32 MiB bound have no test.
+- The 32 MiB bound has no test.
 - Extraction is code-only (tree-sitter structure, no LLM), so dynamic calls, reflection and generated code are not captured. Why code-only: [DECISIONS.md](DECISIONS.md) 006.
 - Calls made from inside nested functions are not recorded as caller edges (found in the FastAPI eval, `eval/results/2026-11-14-fastapi/REPORT.md`).
 - Largest repository run so far is NestJS, with 15,185 nodes and 36,714 edges.
