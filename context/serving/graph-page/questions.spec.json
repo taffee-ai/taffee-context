@@ -1,0 +1,203 @@
+{
+  "taffee-orchestrator": {
+    "about": "Runs many isolated AI agents (WASI components in Wasmtime) on one host. Agents never hold credentials: the host attaches them per destination. Work requests become a checked contract, are planned, run on agents, checked, and answered.",
+    "questions": [
+      {
+        "q": "What happens to a work request after the API accepts it?",
+        "shows": "The engine assembles the request into a contract, runs it on planned workers, then finishes the receipt.",
+        "tool": "get_neighbors",
+        "args": {
+          "label": "runner_src_work_engine_engine_execute_with",
+          "relation_filter": "calls",
+          "token_budget": 800
+        }
+      },
+      {
+        "q": "Where are credentials attached to an agent's outgoing calls?",
+        "shows": "Agents hold no secrets; the host's egress gate adds them per destination.",
+        "tool": "semantic_search",
+        "args": {
+          "query": "attach host-held credentials to an agent's outgoing request for its destination",
+          "top_k": 3
+        }
+      },
+      {
+        "q": "What stops an agent calling a destination that isn't allowed?",
+        "shows": "The egress policy and how a denied call is answered and recorded.",
+        "tool": "explain",
+        "args": {
+          "label": "runner_src_egress_egressgate",
+          "token_budget": 900
+        }
+      },
+      {
+        "q": "How is an agent's answer checked before the caller gets a reply?",
+        "shows": "The evaluator that runs the contract's checks on the result.",
+        "tool": "explain",
+        "args": {
+          "label": "runner_src_work_checks_evaluator",
+          "token_budget": 900
+        }
+      },
+      {
+        "q": "What would break if the work manifest format changed?",
+        "shows": "Everything that depends on Manifest, one step back.",
+        "tool": "affected",
+        "args": {
+          "query": "runner_src_work_manifest_manifest",
+          "depth": 1
+        }
+      },
+      {
+        "q": "How are workers planned for a request?",
+        "shows": "What the planner reads to decide which agents run.",
+        "tool": "get_neighbors",
+        "args": {
+          "label": "runner_src_work_agents_plan",
+          "token_budget": 700
+        }
+      }
+    ]
+  },
+  "taffee-capabilities": {
+    "about": "A catalog of tools, agents and models: each entry has a manifest, a label computed from committed evidence, and a way to resolve it to something executable. Submitted tools are built and tested in a container sandbox before admission.",
+    "questions": [
+      {
+        "q": "How is a tool's label (Declared to Approved) worked out?",
+        "shows": "Labels are computed from the manifest, the evidence and the label policy, never set by hand.",
+        "tool": "explain",
+        "args": {
+          "label": "capability_labels_tool_label",
+          "token_budget": 800
+        }
+      },
+      {
+        "q": "What happens if the revocation feed can't be verified?",
+        "shows": "The registry refuses to answer rather than trust an unverified feed.",
+        "tool": "semantic_search",
+        "args": {
+          "query": "revocation feed cannot be verified so the registry refuses to answer",
+          "top_k": 3
+        }
+      },
+      {
+        "q": "What does admitting a submitted tool involve?",
+        "shows": "The admission pipeline: build, test in the sandbox, approve.",
+        "tool": "explain",
+        "args": {
+          "label": "capability_admission_admission",
+          "token_budget": 1000
+        }
+      },
+      {
+        "q": "What relies on the container sandbox?",
+        "shows": "Everything that creates a ContainerSandbox directly: the registry's entry point and the sandbox tests.",
+        "tool": "affected",
+        "args": {
+          "query": "capability_sandbox_containersandbox",
+          "depth": 1
+        }
+      },
+      {
+        "q": "What does capctl verify check?",
+        "shows": "The steps of the one-command re-check of a capability version.",
+        "tool": "get_neighbors",
+        "args": {
+          "label": "capability_capctl_verify",
+          "relation_filter": "calls",
+          "token_budget": 800
+        }
+      },
+      {
+        "q": "How does a caller run a tool, and what stops a duplicate call?",
+        "shows": "POST /v2/call runs the tool in the sandbox; call_id makes it idempotent.",
+        "tool": "semantic_search",
+        "args": {
+          "query": "run a tool for a caller in the sandbox, idempotent call_id",
+          "top_k": 3
+        }
+      }
+    ]
+  },
+  "taffee-context": {
+    "about": "Turns a repository at an exact commit into a code graph and searchable code chunks in Neo4j, and serves them to agents through a read-only MCP server.",
+    "questions": [
+      {
+        "q": "What steps does an ingestion job run?",
+        "shows": "Extract, load staged, chunk and embed, verify, publish.",
+        "tool": "get_neighbors",
+        "args": {
+          "label": "context_service_pipeline_runpipeline",
+          "relation_filter": "calls",
+          "token_budget": 700
+        }
+      },
+      {
+        "q": "How is a new snapshot kept hidden until it's verified?",
+        "shows": "Snapshots load as staged and only publish makes them visible.",
+        "tool": "semantic_search",
+        "args": {
+          "query": "staged snapshot invisible to readers until it is verified and published",
+          "top_k": 3
+        }
+      },
+      {
+        "q": "What would break if loading a snapshot changed?",
+        "shows": "Everything that depends on loadSnapshot.",
+        "tool": "affected",
+        "args": {
+          "query": "context_ingestion_load_neo4j_loader_loadsnapshot",
+          "depth": 2
+        }
+      },
+      {
+        "q": "How does the MCP server limit each caller?",
+        "shows": "The per-token limit every tool call passes through, and its test.",
+        "tool": "semantic_search",
+        "args": {
+          "query": "per-caller rate limit on tool calls per minute",
+          "top_k": 3
+        },
+        "sequence": false,
+        "why": "the limit runs inside the wrapper around every tool, and Graphify does not record calls made from nested functions"
+      },
+      {
+        "q": "How does semantic search answer a question?",
+        "shows": "What the search tool calls to embed the question and rank chunks.",
+        "tool": "get_neighbors",
+        "args": {
+          "label": "context_serving_mcp_server_semantic_search",
+          "token_budget": 700
+        }
+      },
+      {
+        "q": "Which parts of Context hold everything together?",
+        "shows": "The most-connected symbols: the store, the read-only view and the context pack builder.",
+        "tool": "god_nodes",
+        "args": {
+          "top_n": 8
+        }
+      }
+    ]
+  },
+  "taffee-core": {
+    "about": "The umbrella repository: architecture, roadmap, cross-pillar decisions, the service catalog and the stack definition. It is almost all documentation, and the code graph covers code only.",
+    "questions": [
+      {
+        "q": "What code does this repository contain?",
+        "shows": "One script: it draws the charts in the rationale document. The rest of the repository is documentation.",
+        "tool": "graph_stats",
+        "args": {}
+      },
+      {
+        "q": "How are the rationale charts drawn?",
+        "shows": "The chart script and its helpers.",
+        "tool": "explain",
+        "args": {
+          "label": "rationale_charts.py",
+          "token_budget": 700
+        }
+      }
+    ]
+  }
+}

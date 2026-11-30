@@ -33,6 +33,7 @@ taffee-context uses [Graphify](https://github.com/Graphify-Labs/graphify) in cod
 | MCP server | `context/serving/mcp/` | Read-only server over the graph and chunks. 12 tools, token authentication and rate limits. See its [README](context/serving/mcp/README.md). |
 | Storage | `context/storage/`, `context/retrieval/` | Neo4j client, schema and queries. |
 | Graph export | `python/taffee_context/export.py` | Writes a ready snapshot as static `graph.json` and `meta.json` for a website, checked for build-machine data. See the [operator guide](docs/guides/operator-guide.md#static-graph-export-for-a-website). |
+| Code graph page | `context/serving/graph-page/` | A web page that draws the exports, with call sequences, example questions and typed questions answered by the MCP tools. See its [README](context/serving/graph-page/README.md). |
 
 Neo4j itself is not in this repository. It is started from `taffee-core/infra/`, the umbrella repository, because every pillar shares it.
 
