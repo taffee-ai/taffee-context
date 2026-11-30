@@ -87,7 +87,7 @@ class ReadStore(Protocol):
         """The commit of the newest ready snapshot, or of the one matching the prefix. Raises NotFound or Ambiguous."""
 
     def stats(self, repo_id: str, commit_sha: str) -> dict[str, Any]:
-        """Node, community, edge-confidence and chunk counts for one snapshot."""
+        """Node, community, edge-confidence and chunk counts for one snapshot, and the submodules it pins (not ingested with it)."""
 
     def find_nodes(self, repo_id: str, commit_sha: str, label: str) -> list[dict[str, Any]]:
         """Up to five entities matching a label: exact, then suffix, then substring."""
@@ -116,6 +116,9 @@ class ReadStore(Protocol):
 
     def chunk_symbols(self, snapshot: str, chunk_id: str) -> list[str]:
         """Named entities that one chunk describes, up to eight."""
+
+    def chunk_entities(self, snapshot: str, chunk_id: str) -> list[dict[str, Any]]:
+        """The same entities as chunk_symbols, as rows: id (the graph's own id), label, line. Same order."""
 
     def file_has_entities(self, snapshot: str, file: str) -> bool:
         """True if any entity of the snapshot comes from this file."""

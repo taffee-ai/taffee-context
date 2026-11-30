@@ -21,7 +21,7 @@ class ReadOnlyViewTests(unittest.TestCase):
         view = ReadOnlyView(object())  # the provider is never called here
         for name in ["list_repos_page", "resolve_snapshot", "stats", "find_nodes", "neighbours", "read_graph",
                      "community_members", "shortest_path", "semantic_state", "scoped_chunks", "global_chunks",
-                     "chunk_symbols", "file_has_entities", "close"]:
+                     "chunk_symbols", "chunk_entities", "file_has_entities", "close"]:
             self.assertTrue(callable(getattr(view, name)), name)
         for name in ["stage_snapshot", "publish_snapshot", "initialize", "summary", "_driver", "driver", "run"]:
             self.assertFalse(hasattr(view, name), f"{name} must not be reachable from the read view")
@@ -174,6 +174,11 @@ class ReadStoreTests(unittest.TestCase):
 
     def test_chunk_symbols_list_the_described_entities(self) -> None:
         self.assertEqual(self.view.chunk_symbols(snapshot_id(self.repo, self.commit), "c1"), ["create_agent L31"])
+
+    def test_chunk_entities_give_the_same_entities_with_their_ids(self) -> None:
+        rows = self.view.chunk_entities(snapshot_id(self.repo, self.commit), "c1")
+        self.assertEqual([(r["label"], r["loc"]) for r in rows], [("create_agent", "L31")])
+        self.assertTrue(rows[0]["id"])
 
 
 def _fixture(repo: str, commit: str) -> StageRequest:

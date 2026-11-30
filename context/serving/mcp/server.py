@@ -127,20 +127,10 @@ _graphs_lock = threading.Lock()
 
 def build_graph(repo, sha):
     """Rebuild the graph.json graph for one snapshot from Neo4j, exactly as graphify's loader would hold it.
-    The loader keeps each original node and link object (nativePropertiesJson) and its position (nativeOrder)."""
-    from networkx.readwrite import json_graph
+    Shared with the static export (taffee_context.export), so the site's graph and these tools never differ."""
     from graphify.serve import _get_trigram_index
-    data = store.read_graph(repo, sha)
-    nodes, edges = data["nodes"], data["edges"]
-    if any(n["p"] is None for n in nodes) or any(e["p"] is None for e in edges):
-        raise ValueError("this snapshot has no native graph properties; it cannot be rebuilt")
-    nodes.sort(key=lambda n: (n["ord"], n["id"]))
-    edges.sort(key=lambda e: e["ord"])
-    G = json_graph.node_link_graph({"directed": True, "multigraph": False, "graph": {},
-                                    "nodes": [json.loads(n["p"]) for n in nodes],
-                                    "links": [json.loads(e["p"]) for e in edges]}, edges="links")
-    G.graph["_logical_directed"] = False
-    G.graph["_learning_overlay"] = {}
+    from taffee_context.export import rebuild_graph
+    G = rebuild_graph(store, repo, sha)
     _get_trigram_index(G)  # warm the search index, as graphify's own loader does
     return G
 
@@ -158,6 +148,19 @@ def graph_for(repo, sha):
         while len(_graphs) > GRAPH_CACHE_SIZE:
             _graphs.popitem(last=False)
     return G
+
+
+def as_json(repo, sha, tool, body):
+    """A graph tool's answer as data (format="json"): the nodes and links it names, with the graph's own ids
+    (the ids of the static export and of call_sequence). See taffee_context.subgraph."""
+    return json.dumps({"repo": repo, "commit": sha, "tool": tool, **body}, indent=1)
+
+
+def want_json(fmt):
+    """True for format="json", False for "text". Anything else is refused."""
+    if fmt not in ("text", "json"):
+        raise ValueError('format must be "text" or "json"')
+    return fmt == "json"
 
 
 def node_block(G, nid):
@@ -229,23 +232,31 @@ def list_repos(query: str = "", limit: int = 25, offset: int = 0, all_commits: b
 @mcp.tool()
 @guarded
 def graph_stats(repo: str, commit: str = "") -> str:
-    """Summary statistics for a repo: node/edge counts, communities, and how many edges were read directly vs inferred."""
+    """Summary statistics for a repo: node/edge counts, communities, and how many edges were read directly vs inferred.
+    Lists any submodules the commit pins: their code is not in this repo's graph."""
     repo, sha = snapshot(repo, commit or None)
     st = store.stats(repo, sha)
     nodes, edges, chunks = st["nodes"], st["edges"], st["chunks"]
+    pinned = {"submodules": st["submodules"]} if st.get("submodules") else {}
     return json.dumps({"repo": repo, "commit": sha, **nodes, "edges": sum(e["n"] for e in edges),
-                       "edgeConfidence": {e["confidence"]: e["n"] for e in edges}, "chunks": chunks}, indent=1)
+                       "edgeConfidence": {e["confidence"]: e["n"] for e in edges}, "chunks": chunks, **pinned}, indent=1)
 
 
 @mcp.tool()
 @guarded
-def get_node(repo: str, label: str, commit: str = "") -> str:
-    """Details for a symbol or file by label or id: where it is, its type, its community and how many connections it has."""
+def get_node(repo: str, label: str, format: str = "text", commit: str = "") -> str:
+    """Details for a symbol or file by label or id: where it is, its type, its community and how many connections it has.
+    format="json" gives the matching nodes as data, with their graph ids."""
     from graphify.serve import _find_node
+    from taffee_context.subgraph import node_data
+    js = want_json(format)
     repo, sha = snapshot(repo, commit or None)
     label = text(label, "label")
     G = graph_for(repo, sha)
     ids = _find_node(G, label)
+    if js:
+        return as_json(repo, sha, "get_node", {"nodes": [{**node_data(G, n), "degree": G.degree(n)} for n in ids[:5]],
+                                               "edges": [], "truncated": False})
     if not ids:
         return f"[{repo} @ {sha[:10]}]\nNo node matching '{label}' found."
     return f"[{repo} @ {sha[:10]}]\n" + "\n\n".join("\n".join(node_block(G, n)) for n in ids[:5])
@@ -253,16 +264,23 @@ def get_node(repo: str, label: str, commit: str = "") -> str:
 
 @mcp.tool()
 @guarded
-def explain(repo: str, label: str, token_budget: int = 2000, commit: str = "") -> str:
-    """Plain-text explanation of one node: its details plus every connection, with direction, relation and confidence."""
+def explain(repo: str, label: str, token_budget: int = 2000, format: str = "text", commit: str = "") -> str:
+    """Plain-text explanation of one node: its details plus every connection, with direction, relation and confidence.
+    format="json" gives the node and its connections as nodes and links (token_budget does not apply)."""
     from graphify.serve import _find_node
+    from taffee_context.subgraph import neighbours as around
+    js = want_json(format)
     repo, sha = snapshot(repo, commit or None)
     label = text(label, "label")
     G = graph_for(repo, sha)
     ids = _find_node(G, label)
     if not ids:
+        if js:
+            return as_json(repo, sha, "explain", {"nodes": [], "edges": [], "truncated": False})
         return f"[{repo} @ {sha[:10]}]\nNo node matching '{label}' found."
     nid = ids[0]
+    if js:
+        return as_json(repo, sha, "explain", around(G, nid))
     conns = [("<--", u, d) for u, _, d in G.in_edges(nid, data=True)] + [("-->", v, d) for _, v, d in G.out_edges(nid, data=True)]
     conns.sort(key=lambda c: (c[2].get("relation", ""), G.nodes[c[1]].get("label", c[1]), c[0]))
     b = Budget(token_budget)
@@ -277,22 +295,37 @@ def explain(repo: str, label: str, token_budget: int = 2000, commit: str = "") -
 
 @mcp.tool()
 @guarded
-def affected(repo: str, query: str, relations: list[str] | None = None, depth: int = 2, commit: str = "") -> str:
+def affected(repo: str, query: str, relations: list[str] | None = None, depth: int = 2, format: str = "text",
+             commit: str = "") -> str:
     """Impact analysis: what depends on this symbol or file, so what could break if it changes. Walks connections
-    backwards up to `depth` steps. `relations` limits which kinds of link count (default: graphify's own set)."""
-    from graphify.affected import DEFAULT_AFFECTED_RELATIONS, format_affected
+    backwards up to `depth` steps. `relations` limits which kinds of link count (default: graphify's own set).
+    format="json" gives the same nodes as data, each with the depth it was reached at, and the links between them."""
+    from graphify.affected import DEFAULT_AFFECTED_RELATIONS, format_affected, resolve_seed
+    from taffee_context.subgraph import affected as impact
+    js = want_json(format)
     repo, sha = snapshot(repo, commit or None)
     G = graph_for(repo, sha)
     rel = tuple(r.strip() for r in relations if r.strip()) if relations else tuple(DEFAULT_AFFECTED_RELATIONS)
+    if js:
+        seed = resolve_seed(G, text(query, "query"))
+        body = impact(G, seed, rel, clamp(depth, 1, 6)) if seed else {"nodes": [], "edges": [], "truncated": False}
+        return as_json(repo, sha, "affected", {**body, "relations": list(rel)})
     return f"[{repo} @ {sha[:10]}]\n" + format_affected(G, text(query, "query"), relations=rel, depth=clamp(depth, 1, 6))
 
 
 @mcp.tool()
 @guarded
-def get_neighbors(repo: str, label: str, relation_filter: str = "", token_budget: int = 2000, commit: str = "") -> str:
-    """Everything directly connected to a node (callers, callees, imports, methods...) with the relation and confidence."""
+def get_neighbors(repo: str, label: str, relation_filter: str = "", token_budget: int = 2000, format: str = "text",
+                  commit: str = "") -> str:
+    """Everything directly connected to a node (callers, callees, imports, methods...) with the relation and confidence.
+    format="json" gives the node and its neighbours as nodes and links (token_budget does not apply)."""
+    from taffee_context.subgraph import neighbours as around
+    js = want_json(format)
     repo, sha = snapshot(repo, commit or None)
     node = pick(repo, sha, label)[0]
+    if js:
+        G = graph_for(repo, sha)
+        return as_json(repo, sha, "get_neighbors", around(G, node["id"], relation_filter.strip() or None))
     b = Budget(token_budget)
     dropped = 0
     for n in neighbours(repo, sha, node["id"], relation_filter or None):
@@ -305,12 +338,20 @@ def get_neighbors(repo: str, label: str, relation_filter: str = "", token_budget
 
 @mcp.tool()
 @guarded
-def god_nodes(repo: str, top_n: int = 10, commit: str = "") -> str:
-    """The most-connected real entities: the core abstractions of a repo (file hubs and noise excluded, as graphify does)."""
+def god_nodes(repo: str, top_n: int = 10, format: str = "text", commit: str = "") -> str:
+    """The most-connected real entities: the core abstractions of a repo (file hubs and noise excluded, as graphify does).
+    format="json" gives them as nodes (with their degree) and the links among them."""
     from graphify.analyze import god_nodes as graphify_god_nodes
+    from taffee_context.subgraph import subgraph
+    js = want_json(format)
     repo, sha = snapshot(repo, commit or None)
     G = graph_for(repo, sha)
     rows = graphify_god_nodes(G, clamp(top_n, 1, 50))
+    if js:
+        body = subgraph(G, [r["id"] for r in rows], seeds=[r["id"] for r in rows])
+        for n in body["nodes"]:
+            n["degree"] = G.degree(n["id"])
+        return as_json(repo, sha, "god_nodes", body)
     lines = []
     for r in rows:
         d = G.nodes[r["id"]]
@@ -320,9 +361,14 @@ def god_nodes(repo: str, top_n: int = 10, commit: str = "") -> str:
 
 @mcp.tool()
 @guarded
-def get_community(repo: str, community_id: int, token_budget: int = 2000, commit: str = "") -> str:
-    """All nodes in one community (a cluster of related code found by graphify)."""
+def get_community(repo: str, community_id: int, token_budget: int = 2000, format: str = "text", commit: str = "") -> str:
+    """All nodes in one community (a cluster of related code found by graphify).
+    format="json" gives them as nodes and the links inside the community (token_budget does not apply)."""
+    from taffee_context.subgraph import community
+    js = want_json(format)
     repo, sha = snapshot(repo, commit or None)
+    if js:
+        return as_json(repo, sha, "get_community", community(graph_for(repo, sha), str(int(community_id))))
     b = Budget(token_budget)
     rows = store.community_members(repo, sha, str(int(community_id)), 500)
     cut = sum(0 if b.add(f"{r['label']}  {where(r)}") else 1 for r in rows)
@@ -332,11 +378,18 @@ def get_community(repo: str, community_id: int, token_budget: int = 2000, commit
 
 @mcp.tool()
 @guarded
-def shortest_path(repo: str, source: str, target: str, max_hops: int = 8, undirected: bool = False, commit: str = "") -> str:
-    """Shortest chain of relationships between two symbols. Follows edge direction unless undirected=true."""
+def shortest_path(repo: str, source: str, target: str, max_hops: int = 8, undirected: bool = False, format: str = "text",
+                  commit: str = "") -> str:
+    """Shortest chain of relationships between two symbols. Follows edge direction unless undirected=true.
+    format="json" gives one shortest chain as nodes and links (where several are equally short, it may differ from the text)."""
+    from taffee_context.subgraph import path
+    js = want_json(format)
     repo, sha = snapshot(repo, commit or None)
     a, z = pick(repo, sha, source)[0], pick(repo, sha, target)[0]
     hops = clamp(max_hops, 1, 10)
+    if js:
+        body = path(graph_for(repo, sha), a["id"], z["id"], hops, undirected)
+        return as_json(repo, sha, "shortest_path", body or {"nodes": [], "edges": [], "truncated": False, "hops": None})
     arrow = "-" if undirected else "->"
     rows = store.shortest_path(repo, sha, a["id"], z["id"], hops, undirected)
     if not rows:
@@ -349,12 +402,18 @@ def shortest_path(repo: str, source: str, target: str, max_hops: int = 8, undire
 @mcp.tool()
 @guarded
 def query_graph(repo: str, question: str, mode: str = "bfs", depth: int = 3, token_budget: int = 2000,
-                context_filter: list[str] | None = None, commit: str = "") -> str:
+                context_filter: list[str] | None = None, format: str = "text", commit: str = "") -> str:
     """Search by keywords, then walk outward from the best matches (bfs = broad context, dfs = follow one trail).
-    `context_filter` limits the walk to kinds of link, for example ["call", "import"]. Same engine as graphify's own tool."""
+    `context_filter` limits the walk to kinds of link, for example ["call", "import"]. Same engine as graphify's own tool.
+    format="json" gives the same walk as nodes (the matches marked as seeds) and the links it followed."""
     from graphify.serve import _query_graph_text
+    from taffee_context.subgraph import query
+    js = want_json(format)
     repo, sha = snapshot(repo, commit or None)
     G = graph_for(repo, sha)
+    if js:
+        return as_json(repo, sha, "query_graph", query(G, text(question, "question", 500), "dfs" if mode == "dfs" else "bfs",
+                                                       clamp(depth, 1, 6), [c for c in (context_filter or []) if c.strip()] or None))
     out = _query_graph_text(G, text(question, "question", 500), mode="dfs" if mode == "dfs" else "bfs", depth=clamp(depth, 1, 6),
                             token_budget=clamp(token_budget, 200, 8000),
                             context_filters=[c for c in (context_filter or []) if c.strip()] or None, graph_path=None)
@@ -380,9 +439,11 @@ def embed(query):
 
 @mcp.tool()
 @guarded
-def semantic_search(query: str, repo: str = "", top_k: int = 8, commit: str = "") -> str:
+def semantic_search(query: str, repo: str = "", top_k: int = 8, format: str = "text", commit: str = "") -> str:
     """Find code by meaning ('where are failed payments retried?'). Leave repo empty to search every repo.
-    Returns file and line range of each matching chunk plus the named symbols inside it."""
+    Returns file and line range of each matching chunk plus the named symbols inside it.
+    format="json" gives the matches as data, each symbol with its graph id (usable with explain or call_sequence)."""
+    js = want_json(format)
     query = text(query, "query", 1000)
     top_k = clamp(top_k, 1, 25)
     s = None
@@ -397,6 +458,17 @@ def semantic_search(query: str, repo: str = "", top_k: int = 8, commit: str = ""
         top = store.scoped_chunks(s, vec, top_k)
     else:
         top = store.global_chunks(vec, top_k)
+    if js:
+        matches = []
+        for r in top:
+            rp, sh = json.loads(r["snap"])
+            matches.append({"repo": rp, "commit": sh, "file": r["file"], "start": r["s"], "end": r["e"],
+                            "score": round(float(r["score"]), 3), "cutAtChars": r["emb"] if r["cut"] else None,
+                            "cutAtTokens": MAX_EMBED_TOKENS if r["tcut"] else None,
+                            "symbols": [{"id": x["id"], "label": x["label"], "line": int(str(x["loc"]).lstrip("L"))
+                                         if str(x["loc"] or "").lstrip("L").isdigit() else None}
+                                        for x in store.chunk_entities(r["snap"], r["id"])]})
+        return json.dumps({"query": query, "matches": matches}, indent=1)
     if not top:
         return "no matches"
     out = []
@@ -411,6 +483,55 @@ def semantic_search(query: str, repo: str = "", top_k: int = 8, commit: str = ""
         out.append(f"{r['score']:.3f}  {rp} @ {sh[:10]}  {r['file']}:{r['s']}-{r['e']}{note}\n"
                    f"       symbols: {', '.join(symbols) or '(none)'}")
     return "\n".join(out)
+
+
+@mcp.tool()
+@guarded
+def call_sequence(repo: str, symbol: str = "", question: str = "", depth: int = 2, max_steps: int = 25,
+                  format: str = "text", commit: str = "") -> str:
+    """The calls a function makes, in source order, `depth` levels deep: a sequence diagram as text (format="text")
+    or data (format="json"). Give a `symbol` (a function, or a class or file: then its member that calls the most),
+    or a `question`: the best semantic-search match that calls something is used as the start. Static: the order
+    comes from where each call sits in the source, not from a recorded run. Each call carries its arguments as
+    written at the call site (captured at ingestion)."""
+    from taffee_context.sequence import _line, as_text, best_start, call_sequence as build, is_test_path, resolve
+    repo, sha = snapshot(repo, commit or None)
+    if bool(symbol.strip()) == bool(question.strip()):
+        raise ValueError("give either symbol or question")
+    G = graph_for(repo, sha)
+    hits, start = [], None
+    if symbol.strip():
+        names = resolve(G, text(symbol, "symbol"))
+        if not names:
+            raise ValueError(f"nothing named '{symbol}' in {repo}")
+        start = next((s for s in (best_start(G, n) for n in names) if s), None)
+        if start is None:
+            raise ValueError(f"'{symbol}' in {repo} calls nothing that the graph records")
+    else:
+        if store.semantic_state(repo, sha) != "ready":
+            raise ValueError(f"the semantic layer of {repo} @ {sha[:10]} is not ready (run chunk-embed)")
+        found = [{"file": r["file"], "start": r["s"], "end": r["e"], "score": round(float(r["score"]), 3)}
+                 for r in store.scoped_chunks(sid(repo, sha), embed(text(question, "question", 500)), 20)]
+        # start from the best match in product code (looking down the first 20 matches); a test only if nothing else
+        chosen = None
+        for h in sorted(found, key=lambda h: is_test_path(h["file"])):
+            inside = [n for n, d in G.nodes(data=True) if d.get("source_file") == h["file"]
+                      and h["start"] <= (_line(d.get("source_location")) or 0) <= h["end"]]
+            starts = {s for s in (best_start(G, n) for n in inside) if s}
+            if starts:
+                start = max(starts, key=lambda s: (sum(1 for _, _, e in G.out_edges(s, data=True) if e.get("relation") == "calls"), G.degree(s), s))
+                chosen = h
+                break
+        hits = found[:5] + ([chosen] if chosen and chosen not in found[:5] else [])
+        if start is None:
+            raise ValueError("no code that calls something matched the question")
+    seq = build(G, start, clamp(depth, 1, 4), clamp(max_steps, 1, 60))
+    if format == "json":
+        return json.dumps({"repo": repo, "commit": sha, "matchedBy": "symbol" if symbol.strip() else "search",
+                           "hits": hits, "sequence": seq}, indent=1)
+    head = f"[{repo} @ {sha[:10]}] call sequence" + (f" for: {question.strip()}" if question.strip() else "")
+    found = "".join(f"\n  match {h['score']:.3f}  {h['file']}:{h['start']}-{h['end']}" for h in hits)
+    return as_text(seq, head + found)
 
 
 # ---------------------------------------------------------------- code text (read from Git, never stored)

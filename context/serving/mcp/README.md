@@ -6,13 +6,13 @@ Provides authenticated access, rate limiting, error sanitizing, and tool dispatc
 adapted for TAFFEE's Neo4j schema. Implemented and run on the test host; see
 `docs/design/verification.md` for results.
 
-## Tools (12)
+## Tools (13)
 
 | Tool | What it does |
 |---|---|
 | `list_repos` | Repos that are ready (with semantic-layer state). Search by name, page through results, optionally list every commit |
-| `graph_stats` | Node, edge, community and chunk counts |
-| `get_node` | Where a symbol is, its type, community and number of connections (graphify's own code) |
+| `graph_stats` | Node, edge, community and chunk counts, and any submodules the commit pins (their code is not in the graph) |
+| `get_node` | Where a symbol is, its type, community and number of connections (graphify's own code). The graph tools down to `affected` can answer as data: see below |
 | `explain` | One symbol with all its connections (direction, relation, confidence) |
 | `get_neighbors` | Direct connections, optionally one relation type |
 | `god_nodes` | Most-connected real entities (graphify's own function) |
@@ -20,10 +20,38 @@ adapted for TAFFEE's Neo4j schema. Implemented and run on the test host; see
 | `shortest_path` | Chain of relationships between two symbols |
 | `query_graph` | Keyword search then a walk outward (graphify's own code), with an optional `context_filter` |
 | `affected` | Impact analysis: what depends on a symbol (graphify's own code) |
+| `call_sequence` | The calls a function makes, in source order, a few levels deep: a sequence diagram as text or JSON. Takes a `symbol` (a class or file starts at its busiest member) or a `question` (starts from the best semantic-search match in product code). Static: order from where each call sits in the source, not a recorded run. Same code as the website's `sequences.json` export |
 | `semantic_search` | Find code by meaning, scoped to one snapshot (exact-scan fallback when the shared index is crowded). Flags chunks cut by characters or tokens |
 | `read_code` | Committed source lines of an indexed file, at the snapshot's commit |
 
 Every tool needs a `repo` (except `list_repos` and an empty-repo `semantic_search`). Results never mix repos.
+
+### Answers as data (`format="json"`)
+
+The graph tools (`get_node`, `explain`, `get_neighbors`, `affected`, `god_nodes`, `get_community`, `shortest_path`,
+`query_graph`) answer as text by default. With `format="json"` they return the same answer as nodes and links, so an
+agent can follow it, filter it or hand it to another tool, and a page can draw it:
+
+```json
+{"repo": "…", "commit": "…", "tool": "explain",
+ "nodes": [{"id": "…", "label": "loadSnapshot()", "kind": "code", "file": "context/…/neo4j-loader.ts", "line": 11,
+            "community": "4", "role": "seed"}],
+ "edges": [{"from": "…", "to": "…", "relation": "calls", "confidence": "EXTRACTED", "file": "…", "line": 26,
+            "args": "connection, input"}],
+ "truncated": false}
+```
+
+- Node ids are the graph's own ids: the same as in the static export (`graph.json`) and in `call_sequence`.
+- `role: "seed"` marks what the answer is about (the symbol asked for, the matches a query started from); the rest
+  were reached from it. `affected` adds each hit's `depth`; `god_nodes` adds `degree`; `shortest_path` adds `hops`.
+- Links point the way the graph records them (caller to callee, importer to imported), whichever way the tool walked.
+  A call carries `args`, as written at the call site, when they were captured at ingestion.
+- The walk is the text answer's own (graphify's code for `affected` and `query_graph`), so both list the same nodes.
+  `token_budget` does not apply; answers past 300 nodes or 1,200 links are cut and say `truncated`. Where several
+  paths are equally short, `shortest_path` may pick a different one than its text.
+- `semantic_search` with `format="json"` gives its matches (repo, commit, file, lines, score, any cut) and, for each,
+  the symbols inside it with their graph ids, ready for `explain`, `affected` or `call_sequence`.
+- `call_sequence` has its own JSON shape (steps in source order), described in its docstring.
 
 ## Run and test
 

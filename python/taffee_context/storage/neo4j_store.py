@@ -233,7 +233,10 @@ class Neo4jStore:
         edges = self._read("MATCH (:ContextEntity {snapshotId:$s})-[r:RELATES]->(:ContextEntity {snapshotId:$s}) "
                            "RETURN coalesce(r.confidence,'unknown') AS confidence, count(r) AS n", s=s)
         chunks = self._read("MATCH (k:ContextChunk {snapshotId:$s}) RETURN count(k) AS n", s=s)[0]["n"]
-        return {"nodes": nodes, "edges": edges, "chunks": chunks}
+        recorded = self._read("MATCH (h:ContextSnapshot {id:$s}) RETURN h.submodulesJson AS j", s=s)[0]["j"]
+        # Submodules the commit pins: recorded at ingestion, their code is not part of this snapshot.
+        submodules = [{"path": m["path"], "commit": m["commitSHA"], "url": m["url"]} for m in json.loads(recorded)] if recorded else []
+        return {"nodes": nodes, "edges": edges, "chunks": chunks, "submodules": submodules}
 
     def find_nodes(self, repo_id: str, commit_sha: str, label: str) -> list[dict[str, Any]]:
         """Exact label (case-insensitive) or id; then a suffix match; then a substring match."""
@@ -267,7 +270,7 @@ class Neo4jStore:
         nodes = self._read("MATCH (n:ContextEntity {snapshotId:$s}) RETURN n.nativeOrder AS ord, "
                            "n.nativePropertiesJson AS p, n.localId AS id", s=s)
         edges = self._read("MATCH (a:ContextEntity {snapshotId:$s})-[r:RELATES]->(b:ContextEntity {snapshotId:$s}) "
-                           "RETURN r.nativeOrder AS ord, r.nativePropertiesJson AS p", s=s)
+                           "RETURN r.nativeOrder AS ord, r.nativePropertiesJson AS p, r.args AS args", s=s)
         return {"nodes": nodes, "edges": edges}
 
     def community_members(self, repo_id: str, commit_sha: str, community_id: str, limit: int) -> list[dict[str, Any]]:
@@ -326,6 +329,14 @@ class Neo4jStore:
                           "WITH e ORDER BY toInteger(substring(e.sourceLocation, 1)), e.localId "
                           "RETURN collect(e.label + ' ' + e.sourceLocation)[..8] AS symbols", s=snapshot, id=chunk_id)
         return rows[0]["symbols"] if rows else []
+
+    def chunk_entities(self, snapshot: str, chunk_id: str) -> list[dict[str, Any]]:
+        """The entities chunk_symbols names, as rows {id, label, loc}, in the same order. Empty list if none."""
+        self._require_ready(snapshot)
+        return self._read("MATCH (c:ContextChunk {snapshotId:$s, id:$id})-[:DESCRIBES]->(e:ContextEntity) "
+                          "WITH e ORDER BY toInteger(substring(e.sourceLocation, 1)), e.localId "
+                          "RETURN e.localId AS id, e.label AS label, e.sourceLocation AS loc LIMIT 8",
+                          s=snapshot, id=chunk_id)
 
     def file_has_entities(self, snapshot: str, file: str) -> bool:
         """True if any entity of the snapshot comes from this file. Raises NotFound if not ready."""

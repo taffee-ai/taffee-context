@@ -64,6 +64,10 @@ class ReadOnlyView:
         """Delegates to the store; see ReadStore.chunk_symbols."""
         return self._store.chunk_symbols(snapshot, chunk_id)
 
+    def chunk_entities(self, snapshot: str, chunk_id: str) -> list[dict[str, Any]]:
+        """Delegates to the store; see ReadStore.chunk_entities."""
+        return self._store.chunk_entities(snapshot, chunk_id)
+
     def file_has_entities(self, snapshot: str, file: str) -> bool:
         """Delegates to the store; see ReadStore.file_has_entities."""
         return self._store.file_has_entities(snapshot, file)
