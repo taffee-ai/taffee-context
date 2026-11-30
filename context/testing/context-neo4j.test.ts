@@ -113,6 +113,33 @@ test('real Graphify extracts exact committed code and rejects symlinks', { skip:
   } finally { await cleanup(c, [repoId]); await c.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test('real Graphify records submodules instead of refusing, graphs only the parent code, and stores the list', { skip: !enabled }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'context-submodule-'));
+  const repoId = `submodule-extract-${randomUUID()}`;
+  const c = connectNeo4j();
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  const pinned = 'd'.repeat(40);
+  try {
+    git('init', '-q'); git('config', 'user.email', 'fixture@example.invalid'); git('config', 'user.name', 'Fixture');
+    await writeFile(join(root, 'app.py'), 'def caller():\n    return 1\n');
+    await writeFile(join(root, '.gitmodules'), '[submodule "sdk"]\n\tpath = upstream/sdk\n\turl = https://example.com/sdk.git\n');
+    git('add', '.'); git('update-index', '--add', '--cacheinfo', `160000,${pinned},upstream/sdk`); git('commit', '-qm', 'fixture');
+    const sha = git('rev-parse', 'HEAD');
+    const graph = await extractRepository({ repoId, repositoryPath: root, commitSHA: sha });
+    assert.deepEqual(graph.submodules, [{ path: 'upstream/sdk', commitSHA: pinned, url: 'https://example.com/sdk.git' }]);
+    assert.ok(graph.nodes.some(n => n.label === 'caller()'));
+    assert.ok(!graph.nodes.some(n => n.sourceFile.startsWith('upstream/')));
+    await initializeSchema(c); await loadSnapshot(c, graph);
+    assert.equal((await loadSnapshot(c, graph)).status, 'unchanged');
+    const s = c.driver.session({ database: c.database });
+    try {
+      const row = (await s.run('MATCH (s:ContextSnapshot {id: $id}) RETURN s.submodulesJson AS j, s.submoduleCount AS n',
+        { id: JSON.stringify([repoId, sha]) })).records[0];
+      assert.deepEqual(JSON.parse(row.get('j')), graph.submodules); assert.equal(Number(row.get('n')), 1);
+    } finally { await s.close(); }
+  } finally { await cleanup(c, [repoId]); await c.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 test('DEF-040: loadSnapshot transaction timeout is configurable with size-based default', { skip: !enabled }, async () => {
   const c = connectNeo4j();
   const repo = `def040-test-${randomUUID()}`;

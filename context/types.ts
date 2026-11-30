@@ -18,6 +18,15 @@ export interface GraphEdge {
   context?: string;
   nativeOrder?: number;
   nativePropertiesJson?: string;
+  /** For a call: its arguments as written at the call site, captured at ingestion (at most 1,000 characters). */
+  args?: string;
+}
+/** A submodule entry recorded at the parent's commit. Its code is never read as part of the parent. */
+export interface SubmoduleRef {
+  path: string;
+  commitSHA: string;
+  /** From the parent's .gitmodules at that commit, as written there (may be relative); null if absent. */
+  url: string | null;
 }
 export interface RepositorySnapshot {
   repoId: string;
@@ -27,6 +36,10 @@ export interface RepositorySnapshot {
   graphifyVersion: string;
   extractMode?: string;
   artifactHash?: string;
+  /** Present only when the commit has submodules. Part of the graph hash. */
+  submodules?: SubmoduleRef[];
+  /** Present (true) only when the snapshot's total call-argument text hit its bound, so later calls have none. */
+  callArgsCapped?: boolean;
   nodes: GraphNode[];
   edges: GraphEdge[];
 }

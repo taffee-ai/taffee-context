@@ -34,7 +34,7 @@ export async function collectSource(input: { repositoryPath: string; commitSHA: 
     await run('git', ['-c', 'core.hooksPath=/dev/null', 'checkout', '--detach', sha], checkout, signal);
     const git = (args: string[]) => run('git', args, checkout, signal);
     if ((await git(['rev-parse', 'HEAD'])).trim() !== sha) throw new Error('Checkout does not match requested commit');
-    if (/^160000 /m.test(await git(['ls-tree', '-r', 'HEAD']))) throw new Error('Submodules require separate ingestion');
+    // Submodule folders are empty in this checkout, so their code is never collected; extraction records them.
     await rejectSymlinks(checkout);
     const files: SourceFile[] = [];
     await walk(checkout, checkout, config, limits, files);

@@ -6,6 +6,8 @@ import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { commitSHA, requiredText, type RepositorySnapshot } from '../../../types.ts';
 import { normalizeGraph } from '../../load/validate-snapshot.ts';
+import { readSubmodules } from '../../submodules.ts';
+import { addCallArguments } from './call-args.ts';
 
 const exec = promisify(execFile);
 const GRAPHIFY_VERSION = '0.9.51';
@@ -74,7 +76,9 @@ export async function extractRepository(input: {
     const git = (args: string[]) => run('git', args, checkout, cloneSignal);
     const actual = (await git(['rev-parse', 'HEAD'])).trim();
     if (actual !== sha) throw new Error('Checkout does not match requested commit');
-    if (/^160000 /m.test(await git(['ls-tree', '-r', 'HEAD']))) throw new Error('Submodules require separate ingestion');
+    // Submodules are recorded, not read: their folders are empty in this checkout, and each one
+    // can only be ingested as its own repository at its pinned commit, after operator approval.
+    const submodules = await readSubmodules(git);
     await rejectSymlinks(checkout);
     const timestamp = new Date((await git(['show', '-s', '--format=%cI', 'HEAD'])).trim()).toISOString();
 
@@ -85,9 +89,14 @@ export async function extractRepository(input: {
     if ((await stat(output)).size > 32 * 1024 * 1024) throw new Error('Graphify output exceeds 32 MiB');
     const artifact = await readFile(output);
     const raw = JSON.parse(artifact.toString('utf8'));
+    const graph = normalizeGraph(raw);
+    // Each call's arguments, read from this checkout of the exact commit while it exists.
+    const { edges, capped } = await addCallArguments(checkout, graph.nodes, graph.edges);
     return { repoId, commitSHA: sha, commitTimestamp: timestamp, repositoryPath: source,
       graphifyVersion: version, extractMode: 'code-only, clustered',
-      artifactHash: createHash('sha256').update(artifact).digest('hex'), ...normalizeGraph(raw) };
+      artifactHash: createHash('sha256').update(artifact).digest('hex'),
+      ...(submodules.length ? { submodules } : {}), ...(capped ? { callArgsCapped: true } : {}),
+      nodes: graph.nodes, edges };
   } finally {
     await rm(work, { recursive: true, force: true });
   }

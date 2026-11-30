@@ -33,10 +33,12 @@ export async function loadSnapshot(
         if (existing.records[0].get('hash') !== hash) throw new Error('Immutable snapshot conflict: graph content or extractor version differs');
         return { id, status: 'unchanged' as const };
       }
-      const { nodes, edges, ...metadata } = snapshot;
+      const { nodes, edges, submodules, ...metadata } = snapshot;
+      // Neo4j properties cannot hold objects: the list is stored as JSON text.
+      const recorded = submodules ? { submodulesJson: JSON.stringify(submodules), submoduleCount: submodules.length } : {};
       await tx.run(`MATCH (r:ContextRepository {repoId: $repoId})
         CREATE (s:ContextSnapshot $metadata) CREATE (r)-[:HAS_SNAPSHOT]->(s)`, {
-        repoId: snapshot.repoId, metadata: { ...metadata, id, contentHash: hash,
+        repoId: snapshot.repoId, metadata: { ...metadata, ...recorded, id, contentHash: hash,
           ingestionTimestamp: new Date().toISOString(), schemaVersion: 1, nodeCount: nodes.length, edgeCount: edges.length },
       });
       for (let i = 0; i < nodes.length; i += 500) {
@@ -52,7 +54,7 @@ export async function loadSnapshot(
           MATCH (b:ContextEntity {snapshotId: $id, localId: e.target})
           CREATE (a)-[:RELATES {relation: e.relation, confidence: e.confidence,
             sourceFile: e.sourceFile, sourceLocation: e.sourceLocation,
-            context: e.context, nativeOrder: e.nativeOrder, nativePropertiesJson: e.nativePropertiesJson}]->(b)`, { id, edges: edges.slice(i, i + 500) });
+            context: e.context, nativeOrder: e.nativeOrder, nativePropertiesJson: e.nativePropertiesJson, args: e.args}]->(b)`, { id, edges: edges.slice(i, i + 500) });
       }
       // Readers see this flag and the graph together at commit, never midway.
       await tx.run('MATCH (s:ContextSnapshot {id: $id}) SET s.ready = $ready, s.staged = $staged',

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
-import { requiredText, snapshotId, type GraphEdge, type GraphNode, type RepositorySnapshot } from '../../types.ts';
+import { commitSHA, requiredText, snapshotId, type GraphEdge, type GraphNode, type RepositorySnapshot, type SubmoduleRef } from '../../types.ts';
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected graph object');
@@ -24,7 +24,29 @@ function artifactHash(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) throw new Error('Invalid artifactHash');
   return value;
 }
+function capped(value: unknown): true {
+  if (value !== true) throw new Error('callArgsCapped must be true when present');
+  return true;
+}
+function callArgs(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 1000 || /[\x00-\x1f\x7f]/.test(value)) throw new Error('Invalid call arguments');
+  return value;
+}
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+export const MAX_SUBMODULES = 100;
+/** Validates recorded submodule entries: repository-relative paths, exact commits, URLs as plain text. Sorted by path. */
+export function validateSubmodules(value: unknown): SubmoduleRef[] {
+  if (!Array.isArray(value)) throw new Error('submodules must be an array');
+  if (value.length > MAX_SUBMODULES) throw new Error(`More than ${MAX_SUBMODULES} submodules`);
+  const out = value.map(item => {
+    const s = object(item);
+    const path = sourceFile(s.path);
+    if (!path) throw new Error('submodule path must be nonempty');
+    return { path, commitSHA: commitSHA(s.commitSHA), url: s.url == null ? null : requiredText(s.url, 'submodule url', 2048) };
+  }).sort((a, b) => compare(a.path, b.path));
+  if (new Set(out.map(s => s.path)).size !== out.length) throw new Error('Duplicate submodule paths');
+  return out;
+}
 export function normalizeGraph(raw: unknown): { nodes: GraphNode[]; edges: GraphEdge[] } {
   const graph = object(raw);
   const native = Array.isArray(graph.links);
@@ -55,7 +77,8 @@ export function normalizeGraph(raw: unknown): { nodes: GraphNode[]; edges: Graph
       ...(e.context == null ? {} : { context: optionalText(e.context, 'context') }),
       ...(native ? { nativeOrder: index, nativePropertiesJson: JSON.stringify(e) }
         : { ...(e.nativeOrder === undefined ? {} : { nativeOrder: nativeOrder(e.nativeOrder) }),
-          ...(e.nativePropertiesJson === undefined ? {} : { nativePropertiesJson: requiredText(e.nativePropertiesJson, 'nativePropertiesJson', 256_000) }) }) };
+          ...(e.nativePropertiesJson === undefined ? {} : { nativePropertiesJson: requiredText(e.nativePropertiesJson, 'nativePropertiesJson', 256_000) }) }),
+      ...(native || e.args === undefined ? {} : { args: callArgs(e.args) }) };
   });
   return { nodes: nodes.sort((a, b) => compare(a.id, b.id)),
     edges: (native ? edges : [...new Map(edges.map(e => [JSON.stringify(e), e])).values()])
@@ -70,6 +93,8 @@ export function validateSnapshot(value: RepositorySnapshot): RepositorySnapshot 
     graphifyVersion: requiredText(value.graphifyVersion, 'graphifyVersion'),
     ...(value.extractMode === undefined ? {} : { extractMode: requiredText(value.extractMode, 'extractMode') }),
     ...(value.artifactHash === undefined ? {} : { artifactHash: artifactHash(value.artifactHash) }),
+    ...(value.submodules === undefined ? {} : { submodules: validateSubmodules(value.submodules) }),
+    ...(value.callArgsCapped === undefined ? {} : { callArgsCapped: capped(value.callArgsCapped) }),
     ...normalizeGraph(value) };
 }
 export function graphHash(snapshot: RepositorySnapshot): string {
