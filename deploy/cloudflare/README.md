@@ -27,9 +27,14 @@ agent ──── /mcp  (Bearer token) ───────────► Wor
 
 Saved questions, graphs and sequences are open to everyone. Typed questions and the all-repos search need a taffeeai.com login, at most one a minute per account.
 
-The Worker reads the website's own session cookie (`__Host-taffee_session`, sealed by taffee-brand's `website/lib/auth.js`), so it needs the website's `SESSION_SECRET` as its own secret and must answer on taffeeai.com itself: a `__Host-` cookie is never sent to another host. The routes in `wrangler.jsonc` take only `/context-graph*`, `/assets/context-graph.*`, `/data/context/*` and `/api/ask`; everything else on taffeeai.com stays the website's. The page's shared assets (`/assets/site.css`, favicons) then come from the website. On the workers.dev address the page works but typed questions answer "log in" with a link to taffeeai.com.
+The Worker never holds the website's session secret. For each typed question it forwards only the visitor's `__Host-taffee_session` cookie to the website's `GET https://taffeeai.com/api/account` and reads the JSON:
+- `signedIn: true` with an account: it answers.
+- `signedIn: false`: 401, and the page shows Log in.
+- Anything else: 503, try again.
 
-The cookie is trusted until it expires (7 days); the Worker does not look up the account in the website's database.
+The website checks its own database, so disabled accounts are refused at once. Nothing from that response is passed back, including its `Set-Cookie`. The one-a-minute limit is keyed by a SHA-256 of the lowercased email, and neither the email nor the cookie is logged. This was agreed with taffee-brand on 2026-11-30.
+
+A `__Host-` cookie is only sent to taffeeai.com itself, so the Worker must answer there. The routes in `wrangler.jsonc` take only `/context-graph*`, `/assets/context-graph.*`, `/data/context/*` and `/api/ask`, all agreed with taffee-brand; everything else on taffeeai.com stays the website's. The page's shared assets (`/assets/site.css`, favicons) come from the website. On the workers.dev address the page works, but typed questions answer "log in" with a link to taffeeai.com.
 
 ## Cost guards
 
@@ -53,6 +58,6 @@ On the build machine (Docker only), from a checkout of this repository:
 2. Extract taffee-brand's `website/` at a committed version: `git -C taffee-brand archive HEAD website | tar -x -C <site>`
 3. Build and check: `FORBID=<forbidden-terms-file> sh deploy/cloudflare/build.sh <dump> <site>/website`
 4. Deploy: the same command with `deploy` at the end. It needs `CF_ENV`, a private file holding `CLOUDFLARE_API_TOKEN` (an account API token with Workers Scripts, Workers Containers, Cloudchamber and Workers Routes edit) and `CLOUDFLARE_ACCOUNT_ID`.
-5. Secrets, once: `wrangler secret put MCP_TOKENS` with `name:token[,name:token]` on stdin (the container reads them when it next starts), and `wrangler secret put SESSION_SECRET` with the website's value. The token also needs Workers Routes edit on the taffeeai.com zone for the routes.
+5. Secrets, once: `wrangler secret put MCP_TOKENS` with `name:token[,name:token]` on stdin (the container reads them when it next starts). The token also needs Workers Routes edit on the taffeeai.com zone for the routes.
 
 The first deploy uploads the image (about 4 GB). Later deploys upload only changed layers.

@@ -2,9 +2,9 @@
 // this code and never wake the container. Only typed questions (/api/ask) and agents' MCP calls (/mcp) reach the
 // container, through one Durable Object that starts it on demand and lets it sleep after a quiet spell.
 //
-// Typed questions need a taffeeai.com login: the Worker reads the website's own session cookie (sealed with the
-// website's SESSION_SECRET), so it only works where the page is served from taffeeai.com. One question a minute per
-// account. Saved answers on the page are static and open to everyone.
+// Typed questions need a taffeeai.com login: the Worker asks the website whether the visitor's session cookie is a
+// signed-in, active account. The cookie is __Host-, so this only works where the page is served from taffeeai.com.
+// One question a minute per account. Saved answers on the page are static and open to everyone.
 //
 // Cost guards: one container instance only (a single named Durable Object), the smallest size that fits, sleep after
 // SLEEP_AFTER_MS, logged-in questions only, MCP calls refused here unless their token is valid, and a daily cap on
@@ -16,7 +16,7 @@ interface Env {
   ASSETS: Fetcher;
   ASK_LIMIT: { limit(options: { key: string }): Promise<{ success: boolean }> };
   MCP_TOKENS?: string; // secret: "name:token,name:token", the same form the MCP server reads
-  SESSION_SECRET?: string; // secret: the website's SESSION_SECRET, to read its login cookie
+  ACCOUNT_URL?: string; // the website's GET /api/account; default https://taffeeai.com/api/account (set only for tests)
   DAILY_AWAKE_MINUTES?: string;
 }
 
@@ -90,35 +90,31 @@ export class ContextBox extends DurableObject<Env> {
   }
 }
 
-// The website's login, read the way taffee-brand's website/lib/auth.js seals it: AES-GCM with an HKDF key
-// (salt "taffee-site-cookies", info = purpose), value "<iv>.<ciphertext>" in base64url, payload {d, exp}.
-const SESSION_COOKIE = "__Host-taffee_session";
-const enc = new TextEncoder();
-const fromB64url = (s: string) => {
-  const t = s.replace(/-/g, "+").replace(/_/g, "/");
-  return Uint8Array.from(atob(t + "===".slice((t.length + 3) % 4)), (c) => c.charCodeAt(0));
-};
+// The website's login. The Worker never holds the website's session secret: it forwards only the session cookie to the
+// website's own GET /api/account and reads the JSON. That also refuses disabled accounts at once (the website checks
+// its database). Nothing else from that response is passed on, least of all its Set-Cookie.
+const SESSION_COOKIE = /(?:^|;\s*)(__Host-taffee_session=[^;]+)/;
+type Login = { account: string } | { refused: Response };
 
-async function loggedInAccount(request: Request, env: Env): Promise<string | null> {
-  const secret = env.SESSION_SECRET ?? "";
-  if (secret.length < 32) return null;
-  const header = request.headers.get("cookie") ?? "";
-  const value = header.split(/;\s*/).find((p) => p.startsWith(`${SESSION_COOKIE}=`))?.slice(SESSION_COOKIE.length + 1);
-  if (!value || !value.includes(".")) return null;
+async function checkLogin(request: Request, env: Env): Promise<Login> {
+  const loginNeeded = { refused: json(401, { error: "Log in to ask your own question.", login: true }) };
+  const unavailable = { refused: json(503, { error: "Can't check your login right now; try again shortly." }) };
+  const m = (request.headers.get("cookie") ?? "").match(SESSION_COOKIE);
+  if (!m) return loginNeeded;
+  let body: any;
   try {
-    const [iv, ct] = value.split(".");
-    const base = await crypto.subtle.importKey("raw", enc.encode(secret), "HKDF", false, ["deriveKey"]);
-    const key = await crypto.subtle.deriveKey(
-      { name: "HKDF", hash: "SHA-256", salt: enc.encode("taffee-site-cookies"), info: enc.encode("session") },
-      base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
-    const pt = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: fromB64url(iv), additionalData: enc.encode("session") }, key, fromB64url(ct));
-    const { d, exp } = JSON.parse(new TextDecoder().decode(pt));
-    if (typeof exp !== "number" || exp < Date.now() / 1000 || d?.aid == null) return null;
-    return String(d.aid);
+    const r = await fetch(env.ACCOUNT_URL ?? "https://taffeeai.com/api/account",
+      { headers: { cookie: m[1], accept: "application/json" }, cf: { cacheTtl: 0 } } as RequestInit);
+    if (!r.ok) return unavailable;
+    body = await r.json();
   } catch {
-    return null;
+    return unavailable;
   }
+  const email = body?.ok && body.signedIn && typeof body.account?.email === "string" ? body.account.email : "";
+  if (!email) return body?.ok ? loginNeeded : unavailable;
+  // The rate-limit key is a hash, so no email is kept by the limiter. Never log the email or the cookie.
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(email.toLowerCase()));
+  return { account: [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("") };
 }
 
 function bearerOk(request: Request, env: Env): boolean {
@@ -146,11 +142,6 @@ export default {
       if (request.method !== "POST") return json(405, { error: "POST a question" });
       const origin = request.headers.get("origin");
       if (origin && origin !== url.origin) return json(403, { error: "ask from the page" });
-      const account = await loggedInAccount(request, env);
-      if (!account) return json(401, { error: "Log in to ask your own question.", login: true });
-      if (!(await env.ASK_LIMIT.limit({ key: `account:${account}` })).success) {
-        return json(429, { error: "One question a minute: try again shortly." });
-      }
       const text = await request.text();
       if (text.length > MAX_BODY) return json(413, { error: "request too large" });
       let body: any;
@@ -159,6 +150,12 @@ export default {
       const repoOk = body?.scope === "all" || /^[A-Za-z0-9._-]{1,100}$/.test(String(body?.repo ?? ""));
       if (!repoOk || q.length < 3 || q.length > 300) {
         return json(400, { error: "a repository and a question of 3 to 300 characters are needed" });
+      }
+      // Only well-formed questions reach the website's login check, and only logged-in ones reach the limiter.
+      const login = await checkLogin(request, env);
+      if ("refused" in login) return login.refused;
+      if (!(await env.ASK_LIMIT.limit({ key: `account:${login.account}` })).success) {
+        return json(429, { error: "One question a minute: try again shortly." });
       }
       return box().fetch(new Request("http://container/api/ask", { method: "POST", body: text, headers: { "content-type": "application/json" } }));
     }
