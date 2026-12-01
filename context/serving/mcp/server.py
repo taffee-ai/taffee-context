@@ -174,6 +174,11 @@ def node_block(G, nid):
 # ---------------------------------------------------------------- identity, rate limit, logging, error sanitizing
 _caller = contextvars.ContextVar("caller", default="unknown")
 RATE_LIMIT_PER_MINUTE = int(os.environ.get("RATE_LIMIT_PER_MINUTE", "60"))
+RATE_LIMIT_MESSAGE = os.environ.get("RATE_LIMIT_MESSAGE", "").strip()  # optional wording for a hosted deployment
+
+
+class RateLimited(ValueError):
+    """The caller reached the per-minute limit. A ValueError, so clients see its message."""
 _calls = {}
 _calls_lock = threading.Lock()
 
@@ -186,7 +191,8 @@ def _check_rate_limit(name):
         while q and now - q[0] > 60:
             q.popleft()
         if len(q) >= RATE_LIMIT_PER_MINUTE:
-            raise ValueError(f"rate limit: at most {RATE_LIMIT_PER_MINUTE} calls per minute per caller; try again shortly")
+            raise RateLimited(RATE_LIMIT_MESSAGE
+                              or f"rate limit: at most {RATE_LIMIT_PER_MINUTE} calls per minute per caller; try again shortly")
         q.append(now)
 
 

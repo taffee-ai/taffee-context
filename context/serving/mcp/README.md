@@ -64,7 +64,7 @@ included.
 
 `run_tests.sh` generates a certificate and tokens if missing (in `TAFFEE_MCP_STATE`, default `~/.taffee-mcp`). The server needs `NEO4J_URI/USER/PASSWORD`, `TOKENS_FILE`
 (lines of `name token`; it refuses to start with none), optional `SSL_CERTFILE`/`SSL_KEYFILE`, and `/repos` (Git clones,
-read-only) for `read_code`. Optional: `QUERY_TIMEOUT_SECONDS` (15), `RATE_LIMIT_PER_MINUTE` (60 per caller),
+read-only) for `read_code`. Optional: `QUERY_TIMEOUT_SECONDS` (15), `RATE_LIMIT_PER_MINUTE` (60 per caller), `RATE_LIMIT_MESSAGE` (the message a limited caller sees; default names the limit),
 `EMBED_MAX_TOKENS` (8192, must match ingestion), `MCP_PORT`.
 
 The model loads on the first `semantic_search` (about 1.3 GB) and stays loaded, so run the container with a memory limit

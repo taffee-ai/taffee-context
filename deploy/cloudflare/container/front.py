@@ -104,10 +104,10 @@ async def _ask(scope, receive, send) -> None:
     t = time.monotonic()
     try:
         out = await anyio.to_thread.run_sync(_run_tool, every, repo, question)
+    except server.RateLimited as e:
+        return await _reply(send, 429, {"error": str(e)[:600]})
     except ValueError as e:
-        limited = "rate limit" in str(e).lower()
-        return await _reply(send, 429 if limited else 422,
-                            {"error": "Too many questions this minute; try again shortly." if limited else str(e)[:300]})
+        return await _reply(send, 422, {"error": str(e)[:300]})
     if not out.lstrip().startswith("{"):
         return await _reply(send, 422, {"error": out[:300]})
     await _reply(send, 200, {"search" if every else "result": json.loads(out), "ms": round((time.monotonic() - t) * 1000)})

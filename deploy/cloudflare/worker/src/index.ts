@@ -30,7 +30,9 @@ const SLEEP_AFTER_MS = 5 * 60 * 1000;
 const INSTANCE = { vcpu: 1, memoryMib: 3072, diskMb: 8000 };
 const MAX_BODY = 4096;
 const MCP_PATH = "/mcp/context";
-const MCP_PER_MINUTE = 60; // must match MCP_LIMIT in wrangler.jsonc
+// MCP_LIMIT in wrangler.jsonc: 60 requests a minute per account. The wording is the website's, so every limit on
+// the hosted preview reads the same; the container gets it too, for its own 30 tool calls a minute per account.
+const PREVIEW_LIMIT_MESSAGE = "You've reached the limit on the hosted preview. To keep going, download Taffee and install it in your own environment (https://github.com/taffee-ai/taffee-core), or contact us at contact@taffeeai.com to see how Taffee can accelerate and bootstrap your AI project.";
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -67,7 +69,7 @@ export class ContextBox extends DurableObject<Env> {
       image: container.images.base,
       instance: INSTANCE,
       enableInternet: false, // everything it needs is in the image
-      env: { WORKER_KEY: this.env.WORKER_KEY ?? "" },
+      env: { WORKER_KEY: this.env.WORKER_KEY ?? "", RATE_LIMIT_MESSAGE: PREVIEW_LIMIT_MESSAGE },
     });
     await container.setInactivityTimeout(SLEEP_AFTER_MS);
     const now = Date.now();
@@ -199,8 +201,10 @@ export default {
     if (url.pathname === MCP_PATH || url.pathname.startsWith(`${MCP_PATH}/`)) {
       const check = await checkToken(request, env);
       if ("refused" in check) return check.refused; // never wakes the container
-      if (!(await env.MCP_LIMIT.limit({ key: `token:${check.ok.token}` })).success) {
-        return json(429, { error: `At most ${MCP_PER_MINUTE} MCP requests a minute per token; try again shortly.` });
+      // Keyed by account, so creating more tokens does not raise the limit. Log the token id only, never the token.
+      if (!(await env.MCP_LIMIT.limit({ key: `acct-${check.ok.account}` })).success) {
+        console.log(`MCP limit reached: account ${check.ok.account}, token ${check.ok.token}`);
+        return json(429, { error: PREVIEW_LIMIT_MESSAGE });
       }
       const workerKey = env.WORKER_KEY ?? "";
       if (workerKey.length < 32) { console.error("WORKER_KEY is not set"); return json(503, { error: "MCP is not configured." }); }

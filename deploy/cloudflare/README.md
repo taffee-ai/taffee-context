@@ -56,7 +56,7 @@ The Workers Paid plan ($5 a month) includes 25 GiB-hours of container memory a m
 - One container instance (one named Durable Object), 1 vCPU and 3 GiB. CPU is billed only while busy.
 - It sleeps after 5 minutes without a request (`SLEEP_AFTER_MS`).
 - Typed questions: logged-in accounts only, one a minute each (`ASK_LIMIT`). Unauthenticated asks are refused in the Worker and never wake the container.
-- MCP calls are refused in the Worker unless the website says the token is valid, so they never wake the container otherwise. 60 MCP requests a minute per token (`MCP_LIMIT`).
+- MCP calls are refused in the Worker unless the website says the token is valid, so they never wake the container otherwise. 60 MCP requests a minute per account (`MCP_LIMIT`), however many tokens it holds; the container also allows 30 tool calls a minute per account. Both answer with the website's "limit on the hosted preview" wording.
 - At most `DAILY_AWAKE_MINUTES` (240) awake a day; after that typed questions are refused until the next UTC day.
 
 At the cap (120 awake hours a month), the most a month can cost is about $16 including the plan, if the CPU were busy the whole time; with the CPU mostly waiting between questions it is about $8. A quiet month stays at $5.
