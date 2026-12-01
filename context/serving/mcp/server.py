@@ -634,12 +634,7 @@ class BearerAuth:
         if scope["path"] == "/healthz":
             return await self._reply(send, 200, b"ok")
         headers = dict(scope["headers"])
-        got = headers.get(b"authorization", b"")
-        supplied = got[7:] if got[:7].lower() == b"bearer " else b""
-        name = None
-        for n, t in TOKENS.items():  # compare against every token; no early exit
-            if hmac.compare_digest(supplied, t):
-                name = n
+        name = self.caller_name(headers)
         if name is None:
             return await self._reply(send, 401, b"unauthorized", [(b"www-authenticate", b"Bearer")])
         _caller.set(name)
@@ -663,6 +658,16 @@ class BearerAuth:
             await send(message)
 
         return await self.app(scope, receive, record_new_session)
+
+    def caller_name(self, headers):
+        """The caller's name for a known bearer token, else None. A subclass may identify callers another way."""
+        got = headers.get(b"authorization", b"")
+        supplied = got[7:] if got[:7].lower() == b"bearer " else b""
+        name = None
+        for n, t in TOKENS.items():  # compare against every token; no early exit
+            if hmac.compare_digest(supplied, t):
+                name = n
+        return name
 
     @staticmethod
     async def _reply(send, status, body, extra=()):

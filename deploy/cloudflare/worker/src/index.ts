@@ -7,7 +7,7 @@
 // One question a minute per account. Saved answers on the page are static and open to everyone.
 //
 // Cost guards: one container instance only (a single named Durable Object), the smallest size that fits, sleep after
-// SLEEP_AFTER_MS, logged-in questions only, MCP calls refused here unless their token is valid, and a daily cap on
+// SLEEP_AFTER_MS, logged-in questions only, MCP calls refused here unless the website says their token is valid, and a daily cap on
 // how long the container may be awake (DAILY_AWAKE_MINUTES); past it, questions are refused until the next UTC day.
 import { DurableObject } from "cloudflare:workers";
 
@@ -15,7 +15,10 @@ interface Env {
   CONTEXT: DurableObjectNamespace<ContextBox>;
   ASSETS: Fetcher;
   ASK_LIMIT: { limit(options: { key: string }): Promise<{ success: boolean }> };
-  MCP_TOKENS?: string; // secret: "name:token,name:token", the same form the MCP server reads
+  MCP_LIMIT: { limit(options: { key: string }): Promise<{ success: boolean }> };
+  MCP_CHECK_KEY_CONTEXT?: string; // secret, shared with the website: lets this Worker ask whether a token hash is valid
+  WORKER_KEY?: string; // secret: the Worker's own key to the container, which only the Worker can reach
+  TOKEN_CHECK_URL?: string; // default https://taffeeai.com/api/tokens/check (set only for tests)
   ACCOUNT_URL?: string; // the website's GET /api/account; default https://taffeeai.com/api/account (set only for tests)
   DAILY_AWAKE_MINUTES?: string;
 }
@@ -26,6 +29,8 @@ const SLEEP_AFTER_MS = 5 * 60 * 1000;
 // the cost of the larger size is mostly the extra memory, and Cloudflare asks for at least 3 GiB per vCPU.
 const INSTANCE = { vcpu: 1, memoryMib: 3072, diskMb: 8000 };
 const MAX_BODY = 4096;
+const MCP_PATH = "/mcp/context";
+const MCP_PER_MINUTE = 60; // must match MCP_LIMIT in wrangler.jsonc
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -62,7 +67,7 @@ export class ContextBox extends DurableObject<Env> {
       image: container.images.base,
       instance: INSTANCE,
       enableInternet: false, // everything it needs is in the image
-      env: { MCP_TOKENS: this.env.MCP_TOKENS ?? "" },
+      env: { WORKER_KEY: this.env.WORKER_KEY ?? "" },
     });
     await container.setInactivityTimeout(SLEEP_AFTER_MS);
     const now = Date.now();
@@ -117,20 +122,50 @@ async function checkLogin(request: Request, env: Env): Promise<Login> {
   return { account: [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("") };
 }
 
-function bearerOk(request: Request, env: Env): boolean {
+// Agents' MCP tokens are issued by the website (taffeeai.com/account) and last 10 minutes at most. The Worker sends only
+// the token's SHA-256 to the website's POST /api/tokens/check with its own check key, caches the answer for the
+// cacheSeconds it gives (at most 60), and never logs the token or its hash. The container is then called with the
+// Worker's own key and the account as the caller, so sessions and the container's limit follow the account.
+const TOKEN = /^tfe_[A-Za-z0-9_-]{43}$/;
+type TokenCheck = { valid: true; account: number; token: string } | { valid: false };
+const checked = new Map<string, { at: number; until: number; answer: TokenCheck }>();
+
+async function checkToken(request: Request, env: Env): Promise<{ ok: TokenCheck & { valid: true } } | { refused: Response }> {
+  const expired = { refused: new Response("token missing, expired or revoked; create a new one at https://taffeeai.com/account\n",
+    { status: 401, headers: { "www-authenticate": "Bearer", "content-type": "text/plain" } }) };
+  const unavailable = { refused: json(503, { error: "Can't check the token right now; try again shortly." }) };
   const got = request.headers.get("authorization") ?? "";
-  const supplied = got.toLowerCase().startsWith("bearer ") ? got.slice(7).trim() : "";
-  if (!supplied) return false;
-  let ok = false;
-  for (const pair of (env.MCP_TOKENS ?? "").split(",")) {
-    const token = pair.slice(pair.indexOf(":") + 1).trim();
-    if (token && token.length === supplied.length) {
-      let diff = 0;
-      for (let i = 0; i < token.length; i++) diff |= token.charCodeAt(i) ^ supplied.charCodeAt(i);
-      if (diff === 0) ok = true;
+  const token = got.toLowerCase().startsWith("bearer ") ? got.slice(7).trim() : "";
+  if (!TOKEN.test(token)) return expired; // junk is refused without calling anything
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  const hash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+  const now = Date.now();
+  let hit = checked.get(hash);
+  if (!hit || hit.until <= now) {
+    const key = env.MCP_CHECK_KEY_CONTEXT ?? "";
+    if (key.length < 32) { console.error("MCP_CHECK_KEY_CONTEXT is not set"); return unavailable; }
+    let r: Response, body: any;
+    try {
+      r = await fetch(env.TOKEN_CHECK_URL ?? "https://taffeeai.com/api/tokens/check", {
+        method: "POST",
+        headers: { authorization: `Bearer ${key}`, "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ service: "context", hash }),
+      });
+      body = r.ok ? await r.json() : null;
+    } catch {
+      return unavailable;
     }
+    if (r.status === 401) { console.error("ALERT the website refused our token check key (MCP_CHECK_KEY_CONTEXT)"); return unavailable; }
+    if (!r.ok || typeof body?.valid !== "boolean") return unavailable;
+    const answer: TokenCheck = body.valid && Number.isInteger(body.account) && typeof body.token === "string"
+      ? { valid: true, account: body.account, token: body.token } : { valid: false };
+    const seconds = answer.valid ? Math.min(60, Math.max(0, Number(body.cacheSeconds) || 0)) : 60;
+    hit = { at: now, until: now + seconds * 1000, answer };
+    if (checked.size >= 5000) checked.delete(checked.keys().next().value!);
+    checked.set(hash, hit);
   }
-  return ok;
+  return hit.answer.valid ? { ok: hit.answer } : expired;
 }
 
 export default {
@@ -160,9 +195,22 @@ export default {
       return box().fetch(new Request("http://container/api/ask", { method: "POST", body: text, headers: { "content-type": "application/json" } }));
     }
 
-    if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) {
-      if (!bearerOk(request, env)) return new Response("unauthorized", { status: 401 }); // never wakes the container
-      return box().fetch(request);
+    // MCP for agents at /mcp/context (taffeeai.com/mcp/context); the container serves it at /mcp.
+    if (url.pathname === MCP_PATH || url.pathname.startsWith(`${MCP_PATH}/`)) {
+      const check = await checkToken(request, env);
+      if ("refused" in check) return check.refused; // never wakes the container
+      if (!(await env.MCP_LIMIT.limit({ key: `token:${check.ok.token}` })).success) {
+        return json(429, { error: `At most ${MCP_PER_MINUTE} MCP requests a minute per token; try again shortly.` });
+      }
+      const workerKey = env.WORKER_KEY ?? "";
+      if (workerKey.length < 32) { console.error("WORKER_KEY is not set"); return json(503, { error: "MCP is not configured." }); }
+      const headers = new Headers(request.headers);
+      headers.delete("cookie");
+      headers.set("authorization", `Bearer ${workerKey}`);
+      headers.set("x-taffee-caller", `acct-${check.ok.account}`);
+      const inner = new URL(request.url);
+      inner.pathname = "/mcp" + url.pathname.slice(MCP_PATH.length);
+      return box().fetch(new Request(inner.toString(), { method: request.method, headers, body: request.body }));
     }
 
     if (url.pathname === "/") return Response.redirect(new URL("/context-graph", url).toString(), 302);

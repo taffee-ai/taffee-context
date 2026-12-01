@@ -12,12 +12,13 @@
     { "pattern": "taffeeai.com/context-graph*", "zone_name": "taffeeai.com" },
     { "pattern": "taffeeai.com/assets/context-graph.*", "zone_name": "taffeeai.com" },
     { "pattern": "taffeeai.com/data/context/*", "zone_name": "taffeeai.com" },
-    { "pattern": "taffeeai.com/api/ask", "zone_name": "taffeeai.com" }
+    { "pattern": "taffeeai.com/api/ask", "zone_name": "taffeeai.com" },
+    { "pattern": "taffeeai.com/mcp/context*", "zone_name": "taffeeai.com" }
   ],
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/api/*", "/mcp", "/mcp/*"]
+    "run_worker_first": ["/", "/api/*", "/mcp/*"]
   },
   "containers": [
     {
@@ -28,6 +29,9 @@
   ],
   "durable_objects": { "bindings": [{ "name": "CONTEXT", "class_name": "ContextBox" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ContextBox"] }],
-  "ratelimits": [{ "name": "ASK_LIMIT", "namespace_id": "1101", "simple": { "limit": 1, "period": 60 } }],
+  "ratelimits": [
+    { "name": "ASK_LIMIT", "namespace_id": "1101", "simple": { "limit": 1, "period": 60 } },
+    { "name": "MCP_LIMIT", "namespace_id": "1102", "simple": { "limit": 60, "period": 60 } }
+  ],
   "vars": { "DAILY_AWAKE_MINUTES": "240" }
 }

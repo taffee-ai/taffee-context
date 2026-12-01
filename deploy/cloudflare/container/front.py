@@ -3,12 +3,15 @@
     /healthz   200 at once, with whether Neo4j is ready yet (the port opens before Neo4j has started)
     /api/ask   {"repo", "question"} -> call_sequence as JSON; {"scope": "all", "question"} -> semantic_search over
                every repo as JSON. The same tool functions the MCP server runs, called in-process.
-    anything else: the MCP server (streamable HTTP at /mcp), behind its bearer tokens (MCP_TOKENS).
+    anything else: the MCP server (streamable HTTP at /mcp). On Cloudflare the Worker checks each agent's website-issued
+               token and forwards the call with the Worker's own key (WORKER_KEY) and the account as the caller
+               (x-taffee-caller: acct-<n>); tokens in MCP_TOKENS are also accepted, as on any MCP server.
 
 Requests other than /healthz wait until Neo4j answers, so a request that woke the container gets its answer rather
 than an error. Run on $PORT (default 8080).
 """
 import asyncio
+import hmac
 import json
 import os
 import re
@@ -22,7 +25,25 @@ import server  # the MCP server module: its tools, store, tokens and BearerAuth
 REPO = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 READY_TIMEOUT = float(os.environ.get("READY_TIMEOUT_SECONDS", "240"))
 _ready = asyncio.Event()
-mcp_app = server.BearerAuth(server.mcp.streamable_http_app())
+CALLER = re.compile(rb"^acct-[0-9]{1,12}$")
+WORKER_KEY = os.environ.get("WORKER_KEY", "").encode()
+
+
+class WorkerAuth(server.BearerAuth):
+    """BearerAuth that also trusts the Worker. The container has no public address: only the Worker reaches it, and it
+    sends its own key with the account it has already checked with the website. Sessions and the per-caller rate limit
+    then follow the account, so a client that swaps in a fresh short-lived token keeps its session."""
+
+    def caller_name(self, headers):
+        got = headers.get(b"authorization", b"")
+        supplied = got[7:] if got[:7].lower() == b"bearer " else b""
+        if len(WORKER_KEY) >= 32 and hmac.compare_digest(supplied, WORKER_KEY):
+            caller = headers.get(b"x-taffee-caller", b"")
+            return caller.decode() if CALLER.match(caller) else None
+        return super().caller_name(headers)
+
+
+mcp_app = WorkerAuth(server.mcp.streamable_http_app())
 
 
 def _neo4j_answers() -> bool:
